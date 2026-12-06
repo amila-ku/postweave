@@ -1,0 +1,119 @@
+"""Redis-backed `ComposeSessionRepositoryPort` implementation.
+
+Sessions serialize as JSON under `compose:session:{id}` with a 24h TTL.
+ADR-015 §16.6: session state is duplicated on the client (Zustand) but
+the backend is the source of truth for refresh-safe conversation history.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from redis.asyncio import Redis
+
+from core.telemetry import get_logger
+
+from ..entities.compose_session import (
+    ChatMessage,
+    ComposeSession,
+    SessionStatus,
+)
+from ..use_cases.ports import ComposeSessionRepositoryPort
+
+logger = get_logger(__name__)
+
+_KEY_PREFIX = "compose:session:"
+_DEFAULT_TTL_SECONDS = 24 * 60 * 60  # 24h — ADR-015 / CLAUDE.md §16.6.
+
+
+def _key(session_id: str) -> str:
+    return f"{_KEY_PREFIX}{session_id}"
+
+
+def _serialise(session: ComposeSession) -> str:
+    """Render a `ComposeSession` as the JSON shape stored in Redis."""
+    return json.dumps(
+        {
+            "id": session.id,
+            "user_id": str(session.user_id),
+            "workspace_id": (str(session.workspace_id) if session.workspace_id else None),
+            "status": session.status.value,
+            "created_at": session.created_at.isoformat(),
+            "updated_at": session.updated_at.isoformat(),
+            "messages": [
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "content": m.content,
+                    "created_at": m.created_at.isoformat(),
+                    "component_ids": list(m.component_ids),
+                }
+                for m in session.messages
+            ],
+            "mounted_components": session.mounted_components,
+        },
+        separators=(",", ":"),
+    )
+
+
+def _deserialise(raw: str) -> ComposeSession:
+    """Hydrate a `ComposeSession` from its stored JSON form."""
+    data: dict[str, Any] = json.loads(raw)
+    return ComposeSession(
+        id=data["id"],
+        user_id=UUID(data["user_id"]),
+        workspace_id=UUID(data["workspace_id"]) if data.get("workspace_id") else None,
+        status=SessionStatus(data.get("status", SessionStatus.IDLE.value)),
+        created_at=datetime.fromisoformat(data["created_at"]),
+        updated_at=datetime.fromisoformat(data["updated_at"]),
+        messages=[
+            ChatMessage(
+                id=m["id"],
+                role=m["role"],
+                content=m["content"],
+                created_at=datetime.fromisoformat(m["created_at"]),
+                component_ids=list(m.get("component_ids", [])),
+            )
+            for m in data.get("messages", [])
+        ],
+        mounted_components=dict(data.get("mounted_components", {})),
+    )
+
+
+class RedisComposeSessionRepository(ComposeSessionRepositoryPort):
+    """Stores compose sessions in Redis as JSON with a 24h TTL.
+
+    The TTL is refreshed on every `save()` so an active conversation
+    keeps living as long as the user keeps interacting.
+    """
+
+    def __init__(self, redis: Redis, *, ttl_seconds: int = _DEFAULT_TTL_SECONDS) -> None:
+        self._redis = redis
+        self._ttl = ttl_seconds
+
+    async def get(self, session_id: str) -> ComposeSession | None:
+        """Return the session or None if missing/expired."""
+        raw = await self._redis.get(_key(session_id))
+        if raw is None:
+            return None
+        try:
+            return _deserialise(raw)
+        except (KeyError, ValueError, TypeError) as exc:
+            # Corrupt JSON — treat as missing so the user can start over.
+            logger.warning(
+                "compose.repo.deserialise_failed",
+                session_id=session_id,
+                error=str(exc),
+            )
+            return None
+
+    async def save(self, session: ComposeSession) -> None:
+        """Persist the session and refresh its TTL."""
+        await self._redis.set(_key(session.id), _serialise(session), ex=self._ttl)
+
+    async def delete(self, session_id: str) -> None:
+        """Remove the session immediately (idempotent)."""
+        await self._redis.delete(_key(session_id))

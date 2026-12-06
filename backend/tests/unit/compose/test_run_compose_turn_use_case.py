@@ -1,0 +1,361 @@
+"""Unit tests for :class:`RunComposeTurnUseCase`.
+
+We mock the :class:`LLMPort` to yield canned ``LLMEvent``s — including a
+tool_use cycle — and assert that the use case produces the expected
+AG-UI event sequence and persists the session.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from modules.compose.entities.compose_session import (
+    ComposeSession,
+    SessionStatus,
+)
+from modules.compose.use_cases.ports import (
+    ComposeSessionRepositoryPort,
+    LLMEvent,
+    LLMPort,
+    MessageEnd,
+    TextDelta,
+    ToolContext,
+    ToolPort,
+    ToolResult,
+    ToolUseEnd,
+    ToolUseStart,
+)
+from modules.compose.use_cases.run_compose_turn import (
+    RunComposeTurnInput,
+    RunComposeTurnUseCase,
+)
+
+pytestmark = pytest.mark.unit
+
+
+# ---------------------------------------------------------------------------
+# Test doubles
+# ---------------------------------------------------------------------------
+
+
+class FakeRepo(ComposeSessionRepositoryPort):
+    """In-memory repository — captures every save for assertions."""
+
+    def __init__(self) -> None:
+        self.store: dict[str, ComposeSession] = {}
+        self.saves: list[ComposeSession] = []
+
+    async def get(self, session_id: str) -> ComposeSession | None:
+        return self.store.get(session_id)
+
+    async def save(self, session: ComposeSession) -> None:
+        self.store[session.id] = session
+        self.saves.append(session)
+
+    async def delete(self, session_id: str) -> None:
+        self.store.pop(session_id, None)
+
+
+class FakeTool(ToolPort):
+    """Echoing tool — returns a fixed A2UI component, captures calls."""
+
+    name = "render_platform_picker"
+    description = "Mount the platform picker."
+    input_schema: dict[str, Any] = {"type": "object"}
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[dict[str, Any], ToolContext]] = []
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        self.calls.append((args, ctx))
+        return ToolResult(
+            tool_use_id="",  # filled in by the use case
+            tool_name=self.name,
+            component={
+                "id": "platform-picker-01",
+                "type": "PlatformPicker",
+                "props": {"available": ["instagram"], "selected": []},
+            },
+            tool_result_content='{"ok":true}',
+        )
+
+
+class ScriptedLLM(LLMPort):
+    """LLM stub driven by two pre-scripted event sequences.
+
+    ``stream_turn`` yields the first script; ``continue_with_tool_results``
+    yields the second.
+    """
+
+    def __init__(
+        self,
+        first_turn: list[LLMEvent],
+        second_turn: list[LLMEvent],
+    ) -> None:
+        self._first = first_turn
+        self._second = second_turn
+        self.stream_turn_calls = 0
+        self.continue_calls = 0
+        self.last_tool_results: list[ToolResult] = []
+
+    async def stream_turn(
+        self,
+        session: ComposeSession,
+        user_message: str,
+        tools: list[dict[str, Any]],
+        system_prompt: str,
+    ) -> AsyncIterator[LLMEvent]:
+        self.stream_turn_calls += 1
+        for ev in self._first:
+            yield ev
+
+    async def continue_with_tool_results(
+        self,
+        session: ComposeSession,
+        tool_results: list[ToolResult],
+        tools: list[dict[str, Any]],
+        system_prompt: str,
+    ) -> AsyncIterator[LLMEvent]:
+        self.continue_calls += 1
+        self.last_tool_results = list(tool_results)
+        for ev in self._second:
+            yield ev
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+async def _collect_events(
+    use_case: RunComposeTurnUseCase, dto: RunComposeTurnInput
+) -> list[dict[str, Any]]:
+    """Helper — drain the async generator into a list."""
+    events: list[dict[str, Any]] = []
+    async for ev in use_case.execute(dto):
+        events.append(ev)
+    return events
+
+
+@pytest.mark.asyncio
+async def test_turn_with_tool_use_produces_full_agui_sequence(
+    fake_user_id, fake_workspace_id
+) -> None:
+    """Happy path: text → tool_use → tool_result → text → finished."""
+    first_turn: list[LLMEvent] = [
+        TextDelta(text="Sure — picking platforms.", message_id="m-1"),
+        ToolUseStart(tool_use_id="tu-1", tool_name="render_platform_picker"),
+        ToolUseEnd(
+            tool_use_id="tu-1",
+            tool_name="render_platform_picker",
+            arguments={"available": ["instagram"]},
+        ),
+        MessageEnd(message_id="m-1", stop_reason="tool_use"),
+    ]
+    second_turn: list[LLMEvent] = [
+        TextDelta(text="What should it say?", message_id="m-2"),
+        MessageEnd(message_id="m-2", stop_reason="end_turn"),
+    ]
+    llm = ScriptedLLM(first_turn=first_turn, second_turn=second_turn)
+    repo = FakeRepo()
+    tool = FakeTool()
+
+    uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[tool], system_prompt="SYS")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=None,
+            message="Help me schedule an Instagram post",
+        ),
+    )
+
+    types = [e["type"] for e in events]
+    # Expected order: RUN_STARTED, TEXT, TOOL_CALL_START, TOOL_CALL_END,
+    # TEXT (from the follow-up turn), RUN_FINISHED.
+    assert types[0] == "RUN_STARTED"
+    assert types[-1] == "RUN_FINISHED"
+    assert "TEXT_MESSAGE_CONTENT" in types
+    assert "TOOL_CALL_START" in types
+    assert "TOOL_CALL_END" in types
+
+    # The tool_use → tool_result loop ran exactly once.
+    assert llm.stream_turn_calls == 1
+    assert llm.continue_calls == 1
+    # Tool got the correct tool_use_id wired in.
+    assert llm.last_tool_results
+    assert llm.last_tool_results[0].tool_use_id == "tu-1"
+    assert llm.last_tool_results[0].tool_name == "render_platform_picker"
+
+    # TOOL_CALL_START payload conforms to A2UI shape.
+    tool_call_start = next(e for e in events if e["type"] == "TOOL_CALL_START")
+    payload = tool_call_start["payload"]
+    assert payload["a2ui_version"] == "0.8"
+    assert payload["components"][0]["type"] == "PlatformPicker"
+    assert payload["components"][0]["id"] == "platform-picker-01"
+
+    # Session persisted and contains both user and assistant messages.
+    assert repo.saves
+    final = repo.saves[-1]
+    assert final.status == SessionStatus.AWAITING_INPUT
+    roles = [m.role for m in final.messages]
+    assert "user" in roles and "assistant" in roles
+    assert "platform-picker-01" in final.mounted_components
+
+
+@pytest.mark.asyncio
+async def test_unknown_tool_yields_run_error(fake_user_id, fake_workspace_id) -> None:
+    """If the LLM requests a tool we did not register, emit ``RUN_ERROR``."""
+    first_turn: list[LLMEvent] = [
+        ToolUseStart(tool_use_id="tu-x", tool_name="not_a_real_tool"),
+        ToolUseEnd(tool_use_id="tu-x", tool_name="not_a_real_tool", arguments={}),
+        MessageEnd(message_id=None, stop_reason="tool_use"),
+    ]
+    llm = ScriptedLLM(first_turn=first_turn, second_turn=[])
+    repo = FakeRepo()
+    tool = FakeTool()
+    uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[tool], system_prompt="SYS")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=None,
+            message="hi",
+        ),
+    )
+    types = [e["type"] for e in events]
+    assert types[0] == "RUN_STARTED"
+    assert "RUN_ERROR" in types
+    # We do NOT emit RUN_FINISHED after an error.
+    assert "RUN_FINISHED" not in types
+    # Session was saved in ERROR state.
+    assert repo.saves[-1].status == SessionStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_text_only_turn_skips_tool_branch(fake_user_id, fake_workspace_id) -> None:
+    """A pure-text reply emits TEXT then RUN_FINISHED, no continuation."""
+    first_turn: list[LLMEvent] = [
+        TextDelta(text="Hi!", message_id="m-1"),
+        MessageEnd(message_id="m-1", stop_reason="end_turn"),
+    ]
+    llm = ScriptedLLM(first_turn=first_turn, second_turn=[])
+    repo = FakeRepo()
+    uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[FakeTool()], system_prompt="SYS")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=None,
+            message="hello",
+        ),
+    )
+
+    assert llm.continue_calls == 0
+    types = [e["type"] for e in events]
+    assert types[0] == "RUN_STARTED"
+    assert types[-1] == "RUN_FINISHED"
+    assert "TOOL_CALL_START" not in types
+
+
+@pytest.mark.asyncio
+async def test_existing_session_id_is_loaded_from_repo(fake_user_id, fake_workspace_id) -> None:
+    """A supplied session_id is resolved via the repository."""
+    pre_existing = ComposeSession(
+        id="sess-keep",
+        user_id=fake_user_id,
+        workspace_id=fake_workspace_id,
+    )
+    repo = FakeRepo()
+    repo.store[pre_existing.id] = pre_existing
+
+    llm = ScriptedLLM(
+        first_turn=[
+            TextDelta(text="ok", message_id="m"),
+            MessageEnd(message_id="m", stop_reason="end_turn"),
+        ],
+        second_turn=[],
+    )
+    uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[], system_prompt="S")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id="sess-keep",
+            message="continue",
+        ),
+    )
+    assert events[0]["type"] == "RUN_STARTED"
+    # Same session id remained in the store after save.
+    assert "sess-keep" in repo.store
+    assert repo.store["sess-keep"].messages[-1].role == "assistant"
+
+
+@pytest.mark.asyncio
+async def test_missing_session_id_raises_session_not_found(fake_user_id) -> None:
+    """A session_id that's expired/unknown raises a ``SessionNotFoundError``.
+
+    The router maps this to an HTTP error before SSE streaming begins.
+    """
+    from modules.compose.entities.exceptions import SessionNotFoundError
+
+    repo = FakeRepo()
+    llm = ScriptedLLM(first_turn=[], second_turn=[])
+    uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[], system_prompt="S")
+
+    with pytest.raises(SessionNotFoundError):
+        await _collect_events(
+            uc,
+            RunComposeTurnInput(
+                user_id=fake_user_id,
+                workspace_id=None,
+                session_id="ghost",
+                message="hi",
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_tool_execute_failure_yields_run_error(fake_user_id, fake_workspace_id) -> None:
+    """If a tool raises, the use case wraps it in ``RUN_ERROR``."""
+
+    class ExplodingTool(FakeTool):
+        async def execute(self, args, ctx):  # type: ignore[override]
+            raise RuntimeError("nope")
+
+    first_turn: list[LLMEvent] = [
+        ToolUseStart(tool_use_id="tu-1", tool_name="render_platform_picker"),
+        ToolUseEnd(
+            tool_use_id="tu-1",
+            tool_name="render_platform_picker",
+            arguments={"available": ["x"]},
+        ),
+        MessageEnd(message_id=None, stop_reason="tool_use"),
+    ]
+    llm = ScriptedLLM(first_turn=first_turn, second_turn=[])
+    repo = FakeRepo()
+    uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[ExplodingTool()], system_prompt="S")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=None,
+            message="hi",
+        ),
+    )
+    types = [e["type"] for e in events]
+    assert "RUN_ERROR" in types
+    assert "RUN_FINISHED" not in types

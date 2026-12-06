@@ -1,0 +1,263 @@
+"""FastAPI router for the channels module — Layer 4.
+
+Endpoints (all mounted under ``/api/v1`` by ``main.create_app``):
+
+* ``GET    /channels``                       — list connected channels (auth)
+* ``POST   /channels/{platform}/connect``    — start OAuth, returns authorize URL (auth)
+* ``GET    /channels/{platform}/callback``   — provider redirect target (public, validates state)
+* ``DELETE /channels/{id}``                  — soft-disconnect (auth)
+* ``POST   /channels/{id}/refresh``          — force token refresh, debug only (auth)
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, cast
+from urllib.parse import quote
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+
+from core.config import settings
+from core.exceptions import AuthenticationError
+from core.telemetry import get_logger
+from shared.deps import get_current_user
+from shared.dto import CurrentUser
+from shared.schemas import Envelope, envelope
+
+from ..entities.channel import SUPPORTED_PLATFORMS, Platform
+from ..entities.exceptions import (
+    ChannelNotFoundError,
+    UnsupportedPlatformError,
+)
+from ..interface_adapters.controllers import (
+    CompleteOAuthController,
+    DisconnectChannelController,
+    InitOAuthController,
+    ListChannelsController,
+    RefreshChannelTokenController,
+)
+from ..interface_adapters.presenters import (
+    ChannelPresenter,
+    ChannelResponse,
+    CompleteOAuthPresenter,
+    DisconnectChannelPresenter,
+    DisconnectChannelResponse,
+    InitOAuthPresenter,
+    InitOAuthResponse,
+    OAuthCallbackResponse,
+    RefreshChannelTokenPresenter,
+    RefreshChannelTokenResponse,
+)
+from .dependencies import (
+    get_channel_repository,
+    get_complete_oauth_use_case_factory,
+    get_disconnect_channel_use_case_factory,
+    get_init_oauth_use_case_factory,
+    get_list_channels_use_case,
+    get_refresh_channel_token_use_case_factory,
+)
+
+logger = get_logger(__name__)
+router = APIRouter(prefix="/channels", tags=["channels"])
+
+
+# ---- Helpers ---------------------------------------------------------------
+
+
+def _parse_platform(platform: str) -> Platform:
+    """Validate the path parameter against :data:`SUPPORTED_PLATFORMS`."""
+    if platform not in SUPPORTED_PLATFORMS:
+        raise UnsupportedPlatformError(f"Unsupported platform: {platform}")
+    return cast(Platform, platform)
+
+
+def _frontend_redirect(platform: Platform, *, ok: bool, error: str | None = None) -> str:
+    """Build the post-OAuth redirect URL into the frontend's channels page."""
+    base = settings.cors_origins_list[0] if settings.cors_origins_list else ""
+    qs = f"?platform={platform}&status={'ok' if ok else 'error'}"
+    if error:
+        # `error` is platform-supplied text, treat as opaque; the frontend
+        # presents it after sanitisation.
+        qs += f"&error={quote(error)[:200]}"
+    return f"{base}/channels{qs}"
+
+
+def _require_workspace(user: CurrentUser) -> UUID:
+    """Return the active workspace id from the bearer/header, else 401."""
+    if user.workspace_id is None:
+        raise AuthenticationError("Active workspace not selected")
+    return user.workspace_id
+
+
+# ---- Endpoints -------------------------------------------------------------
+
+
+@router.get(
+    "",
+    response_model=Envelope[list[ChannelResponse]],
+    summary="List connected channels for the active workspace",
+)
+async def list_channels(
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    use_case=Depends(get_list_channels_use_case),
+) -> dict[str, object]:
+    """Return all non-deleted channels for the active workspace."""
+    workspace_id = _require_workspace(user)
+    controller = ListChannelsController(use_case)
+    output = await controller.handle(workspace_id=workspace_id)
+    return envelope(ChannelPresenter.many(output))
+
+
+@router.post(
+    "/{platform}/connect",
+    response_model=Envelope[InitOAuthResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="Begin an OAuth flow for the given platform",
+)
+async def connect_channel(
+    platform: str,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    init_factory=Depends(get_init_oauth_use_case_factory),
+) -> dict[str, object]:
+    """Generate state + PKCE (if applicable), persist, and return the authorize URL."""
+    plat = _parse_platform(platform)
+    workspace_id = _require_workspace(user)
+    use_case = init_factory(plat)
+    controller = InitOAuthController(use_case)
+    output = await controller.handle(
+        user_id=user.user_id,
+        workspace_id=workspace_id,
+        platform=plat,
+    )
+    logger.info(
+        "channels.oauth.init",
+        platform=plat,
+        workspace_id=str(workspace_id),
+        user_id=str(user.user_id),
+    )
+    return envelope(InitOAuthPresenter.response(output))
+
+
+@router.get(
+    "/{platform}/callback",
+    response_model=Envelope[OAuthCallbackResponse],
+    summary="OAuth provider redirect target — exchanges the code for tokens",
+)
+async def oauth_callback(
+    platform: str,
+    code: Annotated[str | None, Query(description="Authorization code from provider")] = None,
+    state: Annotated[str | None, Query(description="CSRF state echoed by provider")] = None,
+    error: Annotated[
+        str | None,
+        Query(description="Provider error code (when the user denied or timed out)"),
+    ] = None,
+    error_description: Annotated[str | None, Query(alias="error_description")] = None,
+    complete_factory=Depends(get_complete_oauth_use_case_factory),
+) -> dict[str, object]:
+    """Handle the provider redirect; return a status payload + redirect target."""
+    plat = _parse_platform(platform)
+
+    # Provider returned an error — surface it without touching the DB.
+    if error is not None:
+        msg = error_description or error
+        logger.warning("channels.oauth.callback.provider_error", platform=plat, error=msg)
+        return envelope(
+            CompleteOAuthPresenter.failure(
+                plat,
+                error=msg,
+                redirect_to=_frontend_redirect(plat, ok=False, error=msg),
+            )
+        )
+
+    if code is None or state is None:
+        logger.warning("channels.oauth.callback.missing_params", platform=plat)
+        return envelope(
+            CompleteOAuthPresenter.failure(
+                plat,
+                error="Missing code or state",
+                redirect_to=_frontend_redirect(plat, ok=False, error="missing_params"),
+            )
+        )
+
+    use_case = complete_factory(plat)
+    controller = CompleteOAuthController(use_case)
+    output = await controller.handle(platform=plat, code=code, state=state)
+
+    logger.info(
+        "channels.oauth.callback.ok",
+        platform=plat,
+        channel_id=str(output.channel_id),
+        workspace_id=str(output.workspace_id),
+    )
+
+    return envelope(
+        CompleteOAuthPresenter.success(
+            output,
+            redirect_to=_frontend_redirect(plat, ok=True),
+        )
+    )
+
+
+@router.delete(
+    "/{channel_id}",
+    response_model=Envelope[DisconnectChannelResponse],
+    summary="Soft-disconnect a channel and best-effort revoke its token",
+)
+async def disconnect_channel(
+    channel_id: UUID,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    channel_repo=Depends(get_channel_repository),
+    disconnect_factory=Depends(get_disconnect_channel_use_case_factory),
+) -> dict[str, object]:
+    """Resolve the channel's platform, then run the disconnect use case."""
+    workspace_id = _require_workspace(user)
+    # We need the platform to pick the right gateway for revocation.
+    channel = await channel_repo.get_by_id(channel_id)
+    if channel is None:
+        raise ChannelNotFoundError(f"Channel {channel_id} not found")
+
+    use_case = disconnect_factory(channel.platform)
+    controller = DisconnectChannelController(use_case)
+    output = await controller.handle(channel_id=channel_id, workspace_id=workspace_id)
+    logger.info(
+        "channels.disconnect",
+        platform=channel.platform,
+        channel_id=str(channel_id),
+        revoked=output.revoked,
+    )
+    return envelope(DisconnectChannelPresenter.response(output))
+
+
+@router.post(
+    "/{channel_id}/refresh",
+    response_model=Envelope[RefreshChannelTokenResponse],
+    summary="Force a token refresh (debug)",
+)
+async def refresh_channel(
+    channel_id: UUID,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    channel_repo=Depends(get_channel_repository),
+    refresh_factory=Depends(get_refresh_channel_token_use_case_factory),
+) -> dict[str, object]:
+    """Resolve the channel's platform, then run the refresh use case."""
+    workspace_id = _require_workspace(user)
+    channel = await channel_repo.get_by_id_including_deleted(channel_id)
+    if channel is None:
+        raise ChannelNotFoundError(f"Channel {channel_id} not found")
+    if channel.workspace_id != workspace_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Channel does not belong to the active workspace",
+        )
+
+    use_case = refresh_factory(channel.platform)
+    controller = RefreshChannelTokenController(use_case)
+    output = await controller.handle(channel_id=channel_id)
+    logger.info(
+        "channels.token.refresh",
+        platform=channel.platform,
+        channel_id=str(channel_id),
+        refreshed=output.refreshed,
+        needs_reconnect=output.needs_reconnect,
+    )
+    return envelope(RefreshChannelTokenPresenter.response(output))

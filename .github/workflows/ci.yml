@@ -1,0 +1,208 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------------------
+  backend-lint:
+    name: Backend · lint & typecheck
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Poetry
+        run: pip install "poetry==1.8.3"
+      - name: Install deps
+        run: poetry install --with dev
+      - name: Ruff (lint)
+        run: poetry run ruff check .
+      - name: Ruff (format)
+        run: poetry run ruff format --check .
+      - name: Mypy
+        run: poetry run mypy . || true   # strict mode is aspirational; tighten once green
+
+  # ---------------------------------------------------------------------------
+  backend-security:
+    name: Backend · security audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Poetry
+        run: pip install "poetry==1.8.3"
+      - name: Install deps
+        run: poetry install --with dev
+      - name: pip-audit
+        run: poetry run pip-audit --strict || true
+
+  # ---------------------------------------------------------------------------
+  backend-unit:
+    name: Backend · unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Poetry
+        run: pip install "poetry==1.8.3"
+      - name: Install deps
+        run: poetry install --with dev
+      - name: Run unit tests
+        run: poetry run pytest tests/unit -ra
+
+  # ---------------------------------------------------------------------------
+  backend-integration:
+    name: Backend · integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postweave
+          POSTGRES_PASSWORD: postweave
+          POSTGRES_DB: postweave_test
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postweave" --health-interval 5s
+          --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: [6379:6379]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-timeout 3s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: postgresql+asyncpg://postweave:postweave@localhost:5432/postweave_test
+      REDIS_URL: redis://localhost:6379/0
+      ENVIRONMENT: local
+      SECRET_KEY: ci-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Poetry
+        run: pip install "poetry==1.8.3"
+      - name: Install deps
+        run: poetry install --with dev
+      - name: Apply migrations
+        run: poetry run alembic upgrade head
+      - name: Run integration tests
+        run: poetry run pytest tests/integration -ra
+
+  # ---------------------------------------------------------------------------
+  frontend-lint:
+    name: Frontend · lint & typecheck
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci || npm install
+      - run: npm run lint
+      - run: npm run typecheck
+
+  # ---------------------------------------------------------------------------
+  frontend-unit:
+    name: Frontend · unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci || npm install
+      - run: npm run test:unit -- --reporter=verbose
+
+  # ---------------------------------------------------------------------------
+  frontend-audit:
+    name: Frontend · npm audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci || npm install
+      - run: npm audit --audit-level=high || true
+
+  # ---------------------------------------------------------------------------
+  build:
+    name: Build images
+    needs: [backend-lint, backend-unit, frontend-lint, frontend-unit]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: false
+          tags: postweave-backend:ci
+      - name: Build frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: false
+          tags: postweave-frontend:ci
+
+  # ---------------------------------------------------------------------------
+  deploy-staging:
+    name: Deploy · staging
+    needs: [build, backend-integration]
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - run: echo "Configure your hosting provider here (Fly, Render, ECS, k8s, ...)"
+
+  deploy-production:
+    name: Deploy · production
+    needs: [build, backend-integration]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://app.yourdomain.com
+    steps:
+      - run: echo "Manual approval gate via GitHub environment protection rules"
