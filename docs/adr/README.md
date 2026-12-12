@@ -22,9 +22,10 @@ Each ADR records a significant architectural decision: the context that led to i
 | [010](010-database-connection-pooling.md) | Database Connection Pool Configuration | ✅ Accepted | `core/db.py` |
 | [011](011-redis-persistence.md) | Redis Persistence and Eviction Policy | ✅ Accepted | Infrastructure · **Amended ADR-015** |
 | [012](012-worker-health-monitoring.md) | Worker Health Monitoring and Dead Worker Detection | ✅ Accepted | Scheduler module · **Amended ADR-015** |
-| [013](013-tiktok-integration-scope.md) | TikTok Integration Scope and App Review | ✅ Accepted | TikTok channel module |
+| [013](013-tiktok-integration-scope.md) | TikTok Integration Scope and App Review | ✅ Accepted | TikTok channel module · **Deferred by ADR-016** |
 | [014](014-load-testing-strategy.md) | Load Testing Strategy | ✅ Accepted | All modules · **Amended ADR-015** |
 | [015](015-conversational-ui-agui.md) | Conversational UI Architecture and AG-UI / A2UI Protocol | ✅ Accepted | Frontend, Compose module |
+| [016](016-postforme-provider.md) | Post for Me as the Social Provider, with Per-Channel Provider Routing | ✅ Accepted | Channels, Scheduler · **Defers ADR-013** |
 
 ---
 

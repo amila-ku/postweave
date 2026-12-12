@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.channels.shared.frameworks.orm_models import ChannelORM
 
-from ..use_cases.ports import ChannelPlatformLookupPort
+from ..use_cases.ports import ChannelPlatformLookupPort, ChannelRoute
 
 
 class SQLAlchemyChannelPlatformLookup(ChannelPlatformLookupPort):
@@ -34,3 +34,14 @@ class SQLAlchemyChannelPlatformLookup(ChannelPlatformLookupPort):
         result = await self._session.execute(stmt)
         row = result.first()
         return row[0] if row else None
+
+    async def get_route(self, channel_id: UUID) -> ChannelRoute | None:
+        """Return ``(platform, provider)`` for ``channel_id``, ignoring soft-deleted rows."""
+        stmt = select(ChannelORM.platform, ChannelORM.provider).where(
+            ChannelORM.id == channel_id,
+            ChannelORM.deleted_at.is_(None),
+        )
+        row = (await self._session.execute(stmt)).first()
+        if row is None:
+            return None
+        return ChannelRoute(platform=row[0], provider=row[1] or "direct")

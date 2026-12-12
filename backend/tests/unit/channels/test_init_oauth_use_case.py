@@ -26,7 +26,7 @@ async def test_init_oauth_for_twitter_generates_pkce_and_persists_state() -> Non
     state_repo.save = AsyncMock()
 
     oauth_port = MagicMock()
-    oauth_port.build_authorize_url = MagicMock(return_value="https://example/auth?state=abc")
+    oauth_port.build_authorize_url = AsyncMock(return_value="https://example/auth?state=abc")
 
     use_case = InitOAuthUseCase(state_repo=state_repo, oauth_port=oauth_port)
     user_id = uuid4()
@@ -43,6 +43,7 @@ async def test_init_oauth_for_twitter_generates_pkce_and_persists_state() -> Non
     call_kwargs = oauth_port.build_authorize_url.call_args.kwargs
     assert call_kwargs["state"] == output.state
     assert call_kwargs["code_verifier"] is not None
+    assert call_kwargs["tenant_id"] == str(workspace_id)
     state_repo.save.assert_awaited_once()
     persisted: OAuthState = state_repo.save.await_args.args[0]
     assert persisted.platform == "twitter"
@@ -56,7 +57,7 @@ async def test_init_oauth_for_instagram_skips_pkce() -> None:
     """Instagram does not use PKCE — verifier must remain ``None``."""
     state_repo = AsyncMock()
     oauth_port = MagicMock()
-    oauth_port.build_authorize_url = MagicMock(return_value="https://example/ig")
+    oauth_port.build_authorize_url = AsyncMock(return_value="https://example/ig")
 
     use_case = InitOAuthUseCase(state_repo=state_repo, oauth_port=oauth_port)
     await use_case.execute(
@@ -74,7 +75,7 @@ async def test_init_oauth_state_ttl_matches_constant() -> None:
     """Persisted ``expires_at`` is approximately TTL minutes in the future."""
     state_repo = AsyncMock()
     oauth_port = MagicMock()
-    oauth_port.build_authorize_url = MagicMock(return_value="https://example/fb")
+    oauth_port.build_authorize_url = AsyncMock(return_value="https://example/fb")
 
     use_case = InitOAuthUseCase(state_repo=state_repo, oauth_port=oauth_port)
     before = datetime.now(UTC)
@@ -92,7 +93,7 @@ async def test_init_oauth_generates_unique_state_per_call() -> None:
     """Two consecutive calls must mint different state values (randomness)."""
     state_repo = AsyncMock()
     oauth_port = MagicMock()
-    oauth_port.build_authorize_url = MagicMock(return_value="https://example/x")
+    oauth_port.build_authorize_url = AsyncMock(return_value="https://example/x")
 
     use_case = InitOAuthUseCase(state_repo=state_repo, oauth_port=oauth_port)
     inp = InitOAuthInput(user_id=uuid4(), workspace_id=uuid4(), platform="twitter")

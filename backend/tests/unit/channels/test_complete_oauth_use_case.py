@@ -205,3 +205,34 @@ async def test_complete_oauth_requires_external_account_id() -> None:
     )
     with pytest.raises(OAuthCallbackError):
         await use_case.execute(CompleteOAuthInput(platform="twitter", code="abc", state="STATE"))
+
+
+@pytest.mark.asyncio
+async def test_direct_oauth_takes_over_a_provider_managed_channel() -> None:
+    """ADR-016 migration path: direct OAuth re-points a Post for Me row to direct."""
+    state_row = _state_row()
+    existing = Channel(
+        id=uuid4(),
+        workspace_id=state_row.workspace_id,
+        platform="twitter",
+        external_account_id="external-1",
+        access_token="spc_1",
+        provider="postforme",
+        provider_account_id="spc_1",
+    )
+    state_repo = AsyncMock()
+    state_repo.get_by_state = AsyncMock(return_value=state_row)
+    channel_repo = AsyncMock()
+    channel_repo.find_by_workspace_platform_external = AsyncMock(return_value=existing)
+    oauth_port = AsyncMock()
+    oauth_port.exchange_code = AsyncMock(return_value=_tokens())
+
+    use_case = CompleteOAuthUseCase(
+        state_repo=state_repo, channel_repo=channel_repo, oauth_port=oauth_port
+    )
+    out = await use_case.execute(CompleteOAuthInput(platform="twitter", code="abc", state="STATE"))
+
+    assert out.channel_id == existing.id
+    assert existing.provider == "direct"
+    assert existing.provider_account_id is None
+    assert existing.access_token == "access"

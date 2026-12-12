@@ -17,6 +17,21 @@ from uuid import UUID
 Platform = Literal["instagram", "facebook", "tiktok", "twitter"]
 """The four social platforms supported in Phase 1."""
 
+ChannelProvider = Literal["direct", "postforme"]
+"""Who holds the platform OAuth tokens for this channel (ADR-016).
+
+``direct`` — we hold encrypted platform tokens from our own platform app
+(X/Twitter today; any platform once its direct integration is built).
+``postforme`` — Post for Me holds the tokens; we store only the Post for Me
+social-account id (``spc_...``).
+
+Stored per channel row, so one platform can have channels on different
+providers at once (e.g. while migrating a platform to a direct integration).
+"""
+
+PROVIDER_MANAGED: frozenset[str] = frozenset({"postforme"})
+"""Providers whose channels hold a provider account id instead of tokens."""
+
 SUPPORTED_PLATFORMS: tuple[Platform, ...] = ("instagram", "facebook", "tiktok", "twitter")
 
 
@@ -52,6 +67,10 @@ class Channel:
         token_expires_at: When the access token expires (UTC-aware).
         scopes: Granted OAuth scopes.
         status: :class:`ChannelStatus`.
+        provider: ``direct`` (we hold tokens) or ``postforme`` (ADR-016).
+        provider_account_id: Provider social-account id when provider-managed
+            (``provider != "direct"``); ``access_token`` then holds the same
+            value as an encrypted sentinel (see repositories mapping).
         tiktok_account_type: ``creator`` / ``business`` for TikTok (ADR-013).
         twitter_tier: ``free`` / ``basic`` / ``pro`` for Twitter (§8.4).
         last_refresh_attempt_at: When we last tried to refresh tokens.
@@ -72,6 +91,8 @@ class Channel:
     token_expires_at: datetime | None = None
     scopes: list[str] = field(default_factory=list)
     status: ChannelStatus = ChannelStatus.ACTIVE
+    provider: ChannelProvider = "direct"
+    provider_account_id: str | None = None
     tiktok_account_type: Literal["creator", "business"] | None = None
     twitter_tier: Literal["free", "basic", "pro"] | None = None
     last_refresh_attempt_at: datetime | None = None

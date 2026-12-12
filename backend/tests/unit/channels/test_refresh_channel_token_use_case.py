@@ -141,3 +141,33 @@ async def test_refresh_raises_when_channel_missing() -> None:
     use_case = RefreshChannelTokenUseCase(channel_repo=channel_repo, oauth_port=oauth_port)
     with pytest.raises(ChannelNotFoundError):
         await use_case.execute(RefreshChannelTokenInput(channel_id=uuid4()))
+
+
+@pytest.mark.asyncio
+async def test_provider_channel_refresh_health_checks_account_id() -> None:
+    """ADR-016: a Post for Me channel passes its account id, not a refresh token."""
+    channel = Channel(
+        id=uuid4(),
+        workspace_id=uuid4(),
+        platform="instagram",
+        external_account_id="1784",
+        access_token="spc_1",
+        refresh_token=None,
+        provider="postforme",
+        provider_account_id="spc_1",
+    )
+    channel_repo = AsyncMock()
+    channel_repo.get_by_id_including_deleted = AsyncMock(return_value=channel)
+    oauth_port = AsyncMock()
+    oauth_port.refresh = AsyncMock(
+        return_value=OAuthTokens(access_token="spc_1", refresh_token=None, expires_at=None)
+    )
+
+    out = await RefreshChannelTokenUseCase(channel_repo, oauth_port).execute(
+        RefreshChannelTokenInput(channel_id=channel.id)
+    )
+
+    oauth_port.refresh.assert_awaited_once_with("spc_1")
+    assert out.refreshed is True
+    assert channel.status == ChannelStatus.ACTIVE
+    assert channel.token_expires_at is None

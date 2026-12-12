@@ -63,6 +63,10 @@ class PublishResult:
         error: Free-text reason on failure (``None`` on success).
         retry_after: Seconds to defer a retry by, e.g. on 429. ``None`` if
             the failure is not retriable / no hint was given.
+        provider_post_id: Unified-provider post id (Post for Me ``sp_...``)
+            when the publish went through one, so the scheduler persists it
+            for webhook reconciliation even when the attempt times out.
+            ``None`` for direct gateways. Optional, additive field.
     """
 
     success: bool
@@ -70,6 +74,7 @@ class PublishResult:
     platform_url: str | None = None
     error: str | None = None
     retry_after: int | None = None
+    provider_post_id: str | None = None
 
 
 # ---- Repository ports -------------------------------------------------------
@@ -109,6 +114,10 @@ class ChannelRepository(ABC):
         """Return the (possibly soft-deleted) row for an existing OAuth identity."""
 
     @abstractmethod
+    async def get_by_provider_account_id(self, provider_account_id: str) -> Channel | None:
+        """Return the channel linked to a provider account id (ADR-016 webhook)."""
+
+    @abstractmethod
     async def list_expiring_soon(
         self,
         *,
@@ -145,13 +154,22 @@ class ChannelOAuthPort(ABC):
     """Per-platform OAuth operations (authorize URL, exchange code, refresh)."""
 
     @abstractmethod
-    def build_authorize_url(self, state: str, code_verifier: str | None) -> str:
+    async def build_authorize_url(
+        self,
+        state: str,
+        code_verifier: str | None,
+        tenant_id: str | None = None,
+    ) -> str:
         """Return the provider's hosted authorize URL.
 
         Args:
             state: The CSRF state we will validate on callback.
-            code_verifier: PKCE verifier (Twitter / TikTok). Implementations
-                that don't need PKCE ignore it.
+            code_verifier: PKCE verifier (Twitter). Implementations that
+                don't need PKCE ignore it.
+            tenant_id: Our workspace id, used by provider gateways to scope
+                the connected account (Post for Me ``external_id``, ADR-016).
+                Direct gateways ignore it. Async because a provider's
+                auth-url is itself an API call.
         """
 
     @abstractmethod
@@ -190,3 +208,50 @@ class ChannelPublisherPort(ABC):
         Returns:
             :class:`PublishResult` describing success or failure.
         """
+
+
+# ---- Provider-managed accounts (ADR-016: Post for Me) -----------------------
+
+
+@dataclass(frozen=True)
+class ProviderAccount:
+    """One social account held by a unified provider (Post for Me).
+
+    ``id`` is the provider's social-account id (our
+    ``Channel.provider_account_id``); ``network_unique_id`` is the platform's
+    own user/page id when the provider exposes it.
+    """
+
+    id: str
+    network: str
+    username: str | None = None
+    nickname: str | None = None
+    profile_picture_url: str | None = None
+    network_unique_id: str | None = None
+    is_active: bool = True
+
+
+class ProviderAccountsPort(ABC):
+    """Unified-provider account operations (ADR-016).
+
+    Implemented by provider gateways (Post for Me). Direct gateways never
+    implement it — their tokens stay in our own OAuth flow, and the
+    dispatcher uses ``isinstance`` on this port to tell the two apart.
+    """
+
+    @abstractmethod
+    async def list_accounts(self, *, tenant_id: str, network: str) -> list[ProviderAccount]:
+        """List all accounts the provider holds for our workspace + platform.
+
+        Args:
+            tenant_id: Our workspace id (resolved server-side from the JWT).
+            network: Our platform literal (``instagram`` / ``twitter`` / ...).
+        """
+
+    @abstractmethod
+    async def disconnect_account(self, account_id: str) -> None:
+        """Disconnect an account at the provider (drops its tokens there)."""
+
+    @abstractmethod
+    async def check_health(self, account_id: str) -> bool:
+        """Return whether the provider still considers the account connected."""

@@ -110,6 +110,9 @@ class PostChannelORM(Base):
     # ID returned by the platform after publish (eg. "17841440000000")
     platform_post_id: Mapped[str | None] = mapped_column(String(255))
     platform_url: Mapped[str | None] = mapped_column(String(1024))
+    # ADR-016: unified-provider (Post for Me) post id, persisted before polling
+    # so retries and webhooks can reconcile the async publish. NULL for direct.
+    provider_post_id: Mapped[str | None] = mapped_column(String(255), index=True)
 
     # Retry / failure tracking
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

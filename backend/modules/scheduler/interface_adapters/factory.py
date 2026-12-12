@@ -1,18 +1,25 @@
 """Channel publisher factory — Layer 3.
 
-Resolves a platform string to the concrete :class:`ChannelPublisherPort`
-implementation. The Twitter gateway lives in the channels module; the
-remaining platforms fall back to :class:`StubChannelPublisher` until those
-modules are wired up.
+Resolves a channel route ``(platform, provider)`` to the concrete
+:class:`ChannelPublisherPort` by delegating to the channels module's
+:class:`~modules.channels.shared.interface_adapters.factory.PublisherDispatcher`
+(ADR-016). The dispatcher owns the ``(provider, platform) -> gateway``
+registry, so adding a direct integration later is a channels-module change
+only; the scheduler never names a gateway class.
 
-Imports of channels-module classes are lazy and tolerant: if the channels
-agent has not landed a gateway yet we log a warning and fall back to the
-stub. This keeps the scheduler module compilable in isolation.
+Gateways need the worker's DB session (they load the post, channel and
+media, and persist provider post ids) — the factory is therefore built per
+session. Construction failures degrade to :class:`StubChannelPublisher`,
+which raises so the use case records a terminal failure with the reason.
 """
 
 from __future__ import annotations
 
+from typing import cast
 from uuid import UUID
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.telemetry import get_logger
 
@@ -29,11 +36,10 @@ _SUPPORTED_PLATFORMS = ("instagram", "facebook", "tiktok", "twitter")
 
 
 class StubChannelPublisher(ChannelPublisherPort):
-    """Default publisher used while a channel module's gateway is unfinished.
+    """Publisher used when no gateway can be resolved for a route.
 
-    Returns a non-retriable failure so the scheduler records FAILED rather
-    than retrying forever. Exists primarily so the scheduler can be wired
-    up end-to-end before all four platform gateways land.
+    Raises so the scheduler records a terminal FAILED row (with the reason)
+    rather than retrying forever.
     """
 
     def __init__(self, platform: str, *, reason: str | None = None) -> None:
@@ -44,7 +50,7 @@ class StubChannelPublisher(ChannelPublisherPort):
         )
 
     async def publish_post_channel(self, post_channel_id: UUID) -> PublishResult:
-        """Return a permanent failure (no retry hint)."""
+        """Raise with the stored reason (the use case records it)."""
         logger.warning(
             "scheduler.publisher.stub_invoked",
             platform=self._platform,
@@ -55,35 +61,30 @@ class StubChannelPublisher(ChannelPublisherPort):
 
 
 class ChannelPublisherFactory(ChannelPublisherFactoryPort):
-    """Lazy-import platform-to-publisher factory.
-
-    The factory is constructed per-request from DI. For Twitter it
-    instantiates the channels module's gateway (which itself requires DI of
-    repositories + an httpx client). For the other three platforms it returns
-    :class:`StubChannelPublisher`.
+    """Route-to-publisher factory backed by the channels dispatcher.
 
     Args:
-        twitter_publisher: Optional pre-built Twitter publisher. When ``None``
-            the factory attempts a lazy import of
-            ``modules.channels.twitter.interface_adapters.twitter_gateway:TwitterGateway``
-            and falls back to the stub if it is not yet available.
-        stub_overrides: Optional pre-built publisher overrides keyed by
-            platform, useful for testing.
+        session: DB session the gateways publish through (required for real
+            publishing; ``None`` only makes sense with ``overrides``).
+        http_client: Optional shared httpx client for the gateways.
+        overrides: Pre-built publishers keyed by ``(platform, provider)``,
+            for tests.
     """
 
     def __init__(
         self,
         *,
-        twitter_publisher: ChannelPublisherPort | None = None,
-        stub_overrides: dict[str, ChannelPublisherPort] | None = None,
+        session: AsyncSession | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        overrides: dict[tuple[str, str], ChannelPublisherPort] | None = None,
     ) -> None:
-        """Wire optional pre-built publishers; otherwise lazy-resolve on first use."""
-        self._cache: dict[str, ChannelPublisherPort] = dict(stub_overrides or {})
-        if twitter_publisher is not None:
-            self._cache.setdefault("twitter", twitter_publisher)
+        """Wire the session/http client; resolve gateways lazily on first use."""
+        self._session = session
+        self._http_client = http_client
+        self._cache: dict[tuple[str, str], ChannelPublisherPort] = dict(overrides or {})
 
-    def get(self, platform: str) -> ChannelPublisherPort:
-        """Return the publisher for ``platform``.
+    def get(self, platform: str, *, provider: str = "direct") -> ChannelPublisherPort:
+        """Return the publisher for ``(platform, provider)``.
 
         Raises:
             ValueError: If ``platform`` is not one of the supported strings.
@@ -92,42 +93,36 @@ class ChannelPublisherFactory(ChannelPublisherFactoryPort):
             raise ValueError(
                 f"Unsupported platform {platform!r}; expected one of {_SUPPORTED_PLATFORMS}"
             )
-        if platform in self._cache:
-            return self._cache[platform]
+        key = (platform, provider)
+        if key not in self._cache:
+            self._cache[key] = self._resolve(platform, provider)
+        return self._cache[key]
 
-        if platform == "twitter":
-            publisher = self._resolve_twitter()
-        else:
-            publisher = StubChannelPublisher(platform)
-
-        self._cache[platform] = publisher
-        return publisher
-
-    @staticmethod
-    def _resolve_twitter() -> ChannelPublisherPort:
-        """Attempt to import the real Twitter gateway; fall back to stub on ImportError."""
-        try:  # pragma: no cover - exercised in integration once gateway lands
-            from modules.channels.twitter.interface_adapters.twitter_gateway import (  # type: ignore[import-not-found]
-                TwitterGateway,
-            )
-        except ImportError as exc:
-            logger.warning(
-                "scheduler.publisher.twitter_unavailable",
-                error=str(exc),
-                fallback="StubChannelPublisher",
-            )
+    def _resolve(self, platform: str, provider: str) -> ChannelPublisherPort:
+        """Build the gateway through the channels dispatcher, or a stub on failure."""
+        if self._session is None:
             return StubChannelPublisher(
-                "twitter",
-                reason=f"TwitterGateway import failed: {exc}",
+                platform, reason="ChannelPublisherFactory has no database session"
             )
         try:
-            return TwitterGateway()  # type: ignore[call-arg]
-        except Exception as exc:  # noqa: BLE001
+            from modules.channels.shared.interface_adapters.factory import (
+                PublisherDispatcher,
+            )
+
+            dispatcher = PublisherDispatcher(session=self._session, http_client=self._http_client)
+            # The channels and scheduler ports are structurally identical ABCs.
+            return cast(
+                ChannelPublisherPort,
+                dispatcher.for_platform(platform, provider),  # type: ignore[arg-type]
+            )
+        except Exception as exc:  # noqa: BLE001 — degrade to a recorded failure
             logger.warning(
-                "scheduler.publisher.twitter_construct_failed",
+                "scheduler.publisher.resolve_failed",
+                platform=platform,
+                provider=provider,
                 error=str(exc),
             )
             return StubChannelPublisher(
-                "twitter",
-                reason=f"TwitterGateway construction failed: {exc}",
+                platform,
+                reason=f"No publisher for platform={platform!r} provider={provider!r}: {exc}",
             )

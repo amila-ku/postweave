@@ -7,15 +7,19 @@ Endpoints (all mounted under ``/api/v1`` by ``main.create_app``):
 * ``GET    /channels/{platform}/callback``   — provider redirect target (public, validates state)
 * ``DELETE /channels/{id}``                  — soft-disconnect (auth)
 * ``POST   /channels/{id}/refresh``          — force token refresh, debug only (auth)
+* ``POST   /channels/{platform}/sync``       — upsert provider-held accounts, ADR-016 (auth)
+* ``POST   /channels/postforme/webhook``     — Post for Me webhook (public, shared secret)
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from typing import Annotated, cast
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from core.config import settings
 from core.exceptions import AuthenticationError
@@ -35,6 +39,7 @@ from ..interface_adapters.controllers import (
     InitOAuthController,
     ListChannelsController,
     RefreshChannelTokenController,
+    SyncProviderChannelsController,
 )
 from ..interface_adapters.presenters import (
     ChannelPresenter,
@@ -47,14 +52,23 @@ from ..interface_adapters.presenters import (
     OAuthCallbackResponse,
     RefreshChannelTokenPresenter,
     RefreshChannelTokenResponse,
+    SyncChannelsPresenter,
+    SyncChannelsResponse,
 )
+from ..use_cases.reconcile_provider_event import (
+    AccountLostEvent,
+    ReconcileProviderEventUseCase,
+)
+from ..use_cases.sync_provider_channels import SyncProviderChannelsUseCase
 from .dependencies import (
     get_channel_repository,
     get_complete_oauth_use_case_factory,
     get_disconnect_channel_use_case_factory,
     get_init_oauth_use_case_factory,
     get_list_channels_use_case,
+    get_reconcile_provider_event_use_case,
     get_refresh_channel_token_use_case_factory,
+    get_sync_provider_channels_use_case_factory,
 )
 
 logger = get_logger(__name__)
@@ -198,6 +212,112 @@ async def oauth_callback(
     )
 
 
+async def _verify_postforme_secret(request: Request) -> None:
+    """Check ``Post-For-Me-Webhook-Secret`` before anything else runs (ADR-016).
+
+    Declared as a dependency ahead of the use-case dependency so a bad or
+    missing secret fails closed (401; 503 when unconfigured) before any
+    repository is built.
+    """
+    from modules.channels.postforme.interface_adapters.postforme_webhook import (
+        WEBHOOK_SECRET_HEADER,
+        secret_matches,
+    )
+
+    configured = settings.postforme_webhook_secret.get_secret_value()
+    if not configured:
+        logger.error("postforme.webhook_secret_missing")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Post for Me webhook secret is not configured",
+        )
+    if not secret_matches(request.headers.get(WEBHOOK_SECRET_HEADER), configured):
+        logger.warning("postforme.webhook_bad_secret")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Post for Me webhook secret",
+        )
+
+
+@router.post(
+    "/postforme/webhook",
+    include_in_schema=False,
+    summary="Post for Me webhook receiver (shared-secret verified, ADR-016)",
+)
+async def postforme_webhook(
+    request: Request,
+    _verified: None = Depends(_verify_postforme_secret),
+    reconciler: ReconcileProviderEventUseCase = Depends(get_reconcile_provider_event_use_case),
+) -> dict[str, object]:
+    """Reconcile a verified Post for Me event.
+
+    Unknown or irrelevant events still return 200 so Post for Me does not
+    retry them; only processing errors return 5xx (and get retried).
+    """
+    from modules.channels.postforme.interface_adapters.postforme_webhook import (
+        translate_event,
+    )
+
+    try:
+        payload = json.loads((await request.body()).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON body"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Webhook payload must be an object"
+        )
+    event_type = str(payload.get("event_type") or "")
+    event = translate_event(payload)
+    if event is None:
+        output_handled, output_reason = False, "ignored event"
+    elif isinstance(event, AccountLostEvent):
+        result = await reconciler.apply_account_lost(event)
+        output_handled, output_reason = result.handled, result.reason
+    else:
+        result = await reconciler.apply_post_result(event)
+        output_handled, output_reason = result.handled, result.reason
+    # Never log the payload itself: account events carry platform tokens.
+    logger.info(
+        "postforme.webhook_received",
+        event_type=event_type,
+        handled=output_handled,
+        reason=output_reason,
+    )
+    return {"success": True, "handled": output_handled, "reason": output_reason}
+
+
+@router.post(
+    "/{platform}/sync",
+    response_model=Envelope[SyncChannelsResponse],
+    summary="Upsert provider-held accounts into channels (ADR-016)",
+)
+async def sync_provider_channels(
+    platform: str,
+    user: Annotated[CurrentUser, Depends(get_current_user)],
+    sync_factory: Callable[[Platform], SyncProviderChannelsUseCase] = Depends(
+        get_sync_provider_channels_use_case_factory
+    ),
+) -> dict[str, object]:
+    """List the provider's accounts tagged with the caller's workspace and upsert them.
+
+    The workspace comes from the authenticated user, never from the
+    provider redirect's query string.
+    """
+    plat = _parse_platform(platform)
+    workspace_id = _require_workspace(user)
+    controller = SyncProviderChannelsController(sync_factory(plat))
+    output = await controller.handle(workspace_id=workspace_id, platform=plat)
+    logger.info(
+        "channels.provider.sync",
+        platform=plat,
+        workspace_id=str(workspace_id),
+        synced=len(output.channels),
+    )
+    return envelope(SyncChannelsPresenter.response(output))
+
+
 @router.delete(
     "/{channel_id}",
     response_model=Envelope[DisconnectChannelResponse],
@@ -216,7 +336,7 @@ async def disconnect_channel(
     if channel is None:
         raise ChannelNotFoundError(f"Channel {channel_id} not found")
 
-    use_case = disconnect_factory(channel.platform)
+    use_case = disconnect_factory(channel.platform, channel.provider)
     controller = DisconnectChannelController(use_case)
     output = await controller.handle(channel_id=channel_id, workspace_id=workspace_id)
     logger.info(
@@ -250,7 +370,7 @@ async def refresh_channel(
             detail="Channel does not belong to the active workspace",
         )
 
-    use_case = refresh_factory(channel.platform)
+    use_case = refresh_factory(channel.platform, channel.provider)
     controller = RefreshChannelTokenController(use_case)
     output = await controller.handle(channel_id=channel_id)
     logger.info(

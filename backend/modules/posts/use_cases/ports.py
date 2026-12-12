@@ -89,6 +89,10 @@ class PostChannelRepository(ABC):
         """Return the post-channel row or ``None``."""
 
     @abstractmethod
+    async def get_by_provider_post_id(self, provider_post_id: str) -> PostChannel | None:
+        """Return the row for a unified-provider post id (ADR-016), or ``None``."""
+
+    @abstractmethod
     async def list_by_post(self, post_id: UUID) -> list[PostChannel]:
         """Return all fan-out rows for a post (ordered by ``created_at``)."""
 

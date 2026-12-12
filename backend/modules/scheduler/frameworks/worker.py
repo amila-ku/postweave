@@ -15,6 +15,8 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+import httpx
+
 from core.db import session_scope
 from core.telemetry import get_logger
 from modules.posts.interface_adapters.repositories import (
@@ -52,11 +54,11 @@ async def handle_publish_post_channel(ctx: dict[str, Any], post_channel_id: str)
         )
         return {"success": False, "error": f"invalid post_channel_id: {exc}"}
 
-    async with session_scope() as session:
+    async with session_scope() as session, httpx.AsyncClient(timeout=30) as http:
         post_repo = SQLAlchemyPostRepository(session)
         pc_repo = SQLAlchemyPostChannelRepository(session)
         lookup = SQLAlchemyChannelPlatformLookup(session)
-        factory = ChannelPublisherFactory()
+        factory = ChannelPublisherFactory(session=session, http_client=http)
         use_case = PublishPostChannelUseCase(post_repo, pc_repo, factory, lookup)
         output = await use_case.execute(PublishPostChannelInput(post_channel_id=pc_id))
 

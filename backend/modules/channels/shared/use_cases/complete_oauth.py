@@ -119,6 +119,10 @@ class CompleteOAuthUseCase:
             channel.token_expires_at = tokens.expires_at
             channel.scopes = list(tokens.scopes)
             channel.status = ChannelStatus.ACTIVE
+            # ADR-016: a direct OAuth completion takes the row over from any
+            # unified provider it was connected through before.
+            channel.provider = "direct"
+            channel.provider_account_id = None
             channel.deleted_at = None
             channel.deletion_scheduled_at = None
             channel.last_refresh_error = None

@@ -17,6 +17,9 @@ from ..use_cases.disconnect_channel import DisconnectChannelOutput
 from ..use_cases.init_oauth import InitOAuthOutput
 from ..use_cases.list_channels import ListChannelsOutput
 from ..use_cases.refresh_channel_token import RefreshChannelTokenOutput
+from ..use_cases.sync_provider_channels import (
+    SyncProviderChannelsOutput,
+)
 
 # ---- Response schemas -------------------------------------------------------
 
@@ -32,6 +35,7 @@ class ChannelResponse(BaseModel):
     avatar_url: str | None
     scopes: list[str]
     status: str
+    provider: str = "direct"
     token_expires_at: datetime | None
     tiktok_account_type: str | None
     twitter_tier: str | None
@@ -61,6 +65,15 @@ class OAuthCallbackResponse(BaseModel):
     external_account_id: str | None = None
     redirect_to: str | None = None
     error: str | None = None
+
+
+class SyncChannelsResponse(BaseModel):
+    """Response body for ``POST /channels/{platform}/sync`` (ADR-016)."""
+
+    workspace_id: UUID
+    platform: Platform
+    synced: int
+    channels: list[ChannelResponse]
 
 
 class DisconnectChannelResponse(BaseModel):
@@ -98,6 +111,7 @@ class ChannelPresenter:
             avatar_url=channel.avatar_url,
             scopes=list(channel.scopes),
             status=channel.status.value,
+            provider=channel.provider,
             token_expires_at=channel.token_expires_at,
             tiktok_account_type=channel.tiktok_account_type,
             twitter_tier=channel.twitter_tier,
@@ -153,6 +167,20 @@ class CompleteOAuthPresenter:
             platform=platform,
             error=error,
             redirect_to=redirect_to,
+        )
+
+
+class SyncChannelsPresenter:
+    """Sync output → :class:`SyncChannelsResponse`."""
+
+    @staticmethod
+    def response(output: SyncProviderChannelsOutput) -> SyncChannelsResponse:
+        """Project a sync output."""
+        return SyncChannelsResponse(
+            workspace_id=output.workspace_id,
+            platform=output.platform,
+            synced=len(output.channels),
+            channels=[ChannelPresenter.one(c) for c in output.channels],
         )
 
 

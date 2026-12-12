@@ -31,6 +31,11 @@ from ..use_cases.refresh_channel_token import (
     RefreshChannelTokenOutput,
     RefreshChannelTokenUseCase,
 )
+from ..use_cases.sync_provider_channels import (
+    SyncProviderChannelsInput,
+    SyncProviderChannelsOutput,
+    SyncProviderChannelsUseCase,
+)
 
 
 class InitOAuthController:
@@ -108,3 +113,16 @@ class RefreshChannelTokenController:
     async def handle(self, *, channel_id: UUID) -> RefreshChannelTokenOutput:
         """Invoke the refresh use case."""
         return await self._use_case.execute(RefreshChannelTokenInput(channel_id=channel_id))
+
+
+class SyncProviderChannelsController:
+    """Sync provider-held accounts (`POST /channels/{platform}/sync`, ADR-016)."""
+
+    def __init__(self, use_case: SyncProviderChannelsUseCase) -> None:
+        self._use_case = use_case
+
+    async def handle(self, *, workspace_id: UUID, platform: Platform) -> SyncProviderChannelsOutput:
+        """Invoke the sync use case."""
+        return await self._use_case.execute(
+            SyncProviderChannelsInput(workspace_id=workspace_id, platform=platform)
+        )

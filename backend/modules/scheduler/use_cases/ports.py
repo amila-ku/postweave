@@ -27,6 +27,10 @@ class PublishResult:
         error: Free-text reason on failure (``None`` on success).
         retry_after: Seconds to defer a retry by (e.g. on 429). ``None`` if
             the failure is permanent / not retriable / no hint was given.
+        provider_post_id: Unified-provider post id (Post for Me ``sp_...``)
+            when the publish went through one, so the scheduler persists it
+            for webhook reconciliation even when the attempt times out.
+            ``None`` for direct gateways. Optional, additive field.
     """
 
     success: bool
@@ -34,6 +38,7 @@ class PublishResult:
     platform_url: str | None = None
     error: str | None = None
     retry_after: int | None = None
+    provider_post_id: str | None = None
 
 
 class ChannelPublisherPort(ABC):
@@ -57,16 +62,32 @@ class ChannelPublisherPort(ABC):
         """
 
 
+@dataclass(frozen=True)
+class ChannelRoute:
+    """Where a channel publishes: its platform plus the provider holding it.
+
+    Attributes:
+        platform: ``Channel.platform`` (``instagram`` | ``facebook`` |
+            ``tiktok`` | ``twitter``).
+        provider: ``Channel.provider`` (``direct`` | ``postforme``) — ADR-016.
+    """
+
+    platform: str
+    provider: str = "direct"
+
+
 class ChannelPublisherFactoryPort(ABC):
-    """Lookup port that resolves the right :class:`ChannelPublisherPort` per platform."""
+    """Lookup port that resolves the right :class:`ChannelPublisherPort` per channel route."""
 
     @abstractmethod
-    def get(self, platform: str) -> ChannelPublisherPort:
-        """Return the publisher implementation for ``platform``.
+    def get(self, platform: str, *, provider: str = "direct") -> ChannelPublisherPort:
+        """Return the publisher implementation for ``(platform, provider)``.
 
         Args:
             platform: One of ``"instagram"``, ``"facebook"``, ``"tiktok"``,
                 ``"twitter"`` — matches ``Channel.platform``.
+            provider: ``Channel.provider`` — ``"direct"`` (our own platform
+                app) or ``"postforme"`` (ADR-016).
 
         Returns:
             A :class:`ChannelPublisherPort` ready to publish.
@@ -85,3 +106,7 @@ class ChannelPlatformLookupPort(ABC):
     @abstractmethod
     async def get_platform(self, channel_id: UUID) -> str | None:
         """Return the platform string for the given channel, or ``None``."""
+
+    @abstractmethod
+    async def get_route(self, channel_id: UUID) -> ChannelRoute | None:
+        """Return the channel's platform + provider, or ``None`` if missing."""

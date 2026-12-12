@@ -59,7 +59,7 @@ async def handle_refresh_channel_token(ctx: dict[str, Any], channel_id: str) -> 
                 return {"channel_id": channel_id, "refreshed": False, "reason": "not_found"}
 
             dispatcher = OAuthDispatcher(http_client=http)
-            oauth_port = dispatcher.for_platform(channel.platform)
+            oauth_port = dispatcher.for_channel(channel)
             use_case = RefreshChannelTokenUseCase(channel_repo=channel_repo, oauth_port=oauth_port)
             output = await use_case.execute(RefreshChannelTokenInput(channel_id=cid))
 

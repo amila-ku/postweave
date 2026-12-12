@@ -172,6 +172,12 @@ class SQLAlchemyPostChannelRepository(PostChannelRepository):
         row = await self._session.get(PostChannelORM, post_channel_id)
         return self._to_entity(row) if row else None
 
+    async def get_by_provider_post_id(self, provider_post_id: str) -> PostChannel | None:
+        """Return the fan-out row for a provider post id (ADR-016 webhook/poll reconcile)."""
+        stmt = select(PostChannelORM).where(PostChannelORM.provider_post_id == provider_post_id)
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        return self._to_entity(row) if row else None
+
     async def list_by_post(self, post_id: UUID) -> list[PostChannel]:
         """Return all fan-out rows for a post (ordered by ``created_at``)."""
         stmt = (
@@ -212,6 +218,7 @@ class SQLAlchemyPostChannelRepository(PostChannelRepository):
             status=PostChannelStatus(orm.status),
             platform_post_id=orm.platform_post_id,
             platform_url=orm.platform_url,
+            provider_post_id=orm.provider_post_id,
             attempt_count=orm.attempt_count,
             last_error=orm.last_error,
             next_retry_at=orm.next_retry_at,
@@ -235,6 +242,7 @@ class SQLAlchemyPostChannelRepository(PostChannelRepository):
             status=entity.status.value,
             platform_post_id=entity.platform_post_id,
             platform_url=entity.platform_url,
+            provider_post_id=entity.provider_post_id,
             attempt_count=entity.attempt_count,
             last_error=entity.last_error,
             next_retry_at=entity.next_retry_at,

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.security import TokenEncryption, get_token_encryption
 
-from ..entities.channel import Channel, ChannelStatus, Platform
+from ..entities.channel import Channel, ChannelProvider, ChannelStatus, Platform
 from ..entities.oauth_state import OAuthState
 from ..frameworks.orm_models import ChannelORM, OAuthStateORM
 from ..use_cases.ports import ChannelRepository, OAuthStateRepository
@@ -89,6 +89,16 @@ class SQLAlchemyChannelRepository(ChannelRepository):
         orm = result.scalar_one_or_none()
         return self._to_entity(orm) if orm is not None else None
 
+    async def get_by_provider_account_id(self, provider_account_id: str) -> Channel | None:
+        """Return the channel linked to a provider account id (ADR-016 webhook)."""
+        stmt = select(ChannelORM).where(
+            ChannelORM.provider_account_id == provider_account_id,
+            ChannelORM.deleted_at.is_(None),
+        )
+        result = await self._session.execute(stmt)
+        orm = result.scalar_one_or_none()
+        return self._to_entity(orm) if orm is not None else None
+
     async def list_expiring_soon(
         self,
         *,
@@ -143,6 +153,8 @@ class SQLAlchemyChannelRepository(ChannelRepository):
             token_expires_at=orm.token_expires_at,
             scopes=list(orm.scopes or []),
             status=ChannelStatus(orm.status),
+            provider=cast(ChannelProvider, orm.provider or "direct"),
+            provider_account_id=orm.provider_account_id,
             tiktok_account_type=orm.tiktok_account_type,  # type: ignore[arg-type]
             twitter_tier=orm.twitter_tier,  # type: ignore[arg-type]
             last_refresh_attempt_at=orm.last_refresh_attempt_at,
@@ -168,6 +180,11 @@ class SQLAlchemyChannelRepository(ChannelRepository):
         orm.token_expires_at = channel.token_expires_at
         orm.scopes = list(channel.scopes)
         orm.status = channel.status.value
+        orm.provider = channel.provider
+        # ADR-016 sentinel: for provider-managed channels ``access_token``
+        # holds the provider social-account id (encrypted like every token);
+        # the real platform tokens live with the provider, never here.
+        orm.provider_account_id = channel.provider_account_id
         orm.tiktok_account_type = channel.tiktok_account_type
         orm.twitter_tier = channel.twitter_tier
         orm.last_refresh_attempt_at = channel.last_refresh_attempt_at

@@ -16,6 +16,17 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 Environment = Literal["local", "staging", "production"]
 
 
+ChannelProviderName = Literal["direct", "postforme"]
+"""Who holds a channel's platform tokens (ADR-016); mirrors ``ChannelProvider``."""
+
+_DEFAULT_CHANNEL_PROVIDER_ROUTING: dict[str, ChannelProviderName] = {
+    "twitter": "direct",
+    "instagram": "postforme",
+    "facebook": "postforme",
+    "tiktok": "postforme",
+}
+
+
 class Settings(BaseSettings):
     """Top-level configuration loaded from environment variables."""
 
@@ -83,6 +94,37 @@ class Settings(BaseSettings):
     twitter_client_id: str = ""
     twitter_client_secret: SecretStr = SecretStr("")
     twitter_redirect_uri: str = "http://localhost:3000/auth/callback/twitter"
+
+    # ---- Post for Me unified social API (ADR-016) -----------------------------
+    # One server-side API key for the whole Post for Me project. On a
+    # Quickstart project Post for Me's own approved platform apps are used,
+    # so no Meta / TikTok app review is needed on our side. An empty key makes
+    # the Post for Me gateways fail with a clear error (never a silent stub).
+    postforme_api_key: SecretStr = SecretStr("")
+    # Value Post for Me sends in the ``Post-For-Me-Webhook-Secret`` header;
+    # returned once when the webhook is created (dashboard or POST /v1/webhooks).
+    postforme_webhook_secret: SecretStr = SecretStr("")
+    postforme_base_url: str = "https://api.postforme.dev"
+    # Leave EMPTY on Quickstart: system credentials reject redirect overrides
+    # and the redirect URL is set once in the Post for Me dashboard
+    # (point it at <frontend>/channels/postforme/return). With your own app
+    # credentials you may set a per-platform URL; ``{platform}`` is formatted
+    # with our platform literal.
+    postforme_redirect_url_override: str = ""
+    # Instagram login flavour: "instagram" (Instagram Login — professional
+    # account, no Facebook Page needed) or "facebook" (Facebook Login).
+    postforme_instagram_connection_type: Literal["instagram", "facebook"] = "instagram"
+    postforme_publish_poll_timeout_seconds: int = 120
+    postforme_publish_poll_interval_seconds: int = 3
+
+    # ---- Channel provider routing (ADR-016) ------------------------------------
+    # Which provider NEW connections for each platform use. Existing channels
+    # keep the provider stored on their row until reconnected, so a platform
+    # can move to a direct integration gradually. Env form:
+    # CHANNEL_PROVIDER_ROUTING='{"twitter":"direct","instagram":"postforme",...}'
+    channel_provider_routing: dict[str, ChannelProviderName] = Field(
+        default_factory=lambda: dict(_DEFAULT_CHANNEL_PROVIDER_ROUTING)
+    )
 
     # ---- CORS ---------------------------------------------------------------
     cors_allowed_origins: str = "http://localhost:3000"

@@ -55,21 +55,23 @@ def _channel(*, twitter_tier: str | None = "free") -> Channel:
 # ---- Build authorize URL ----------------------------------------------------
 
 
-def test_build_authorize_url_includes_pkce_and_state() -> None:
+@pytest.mark.asyncio
+async def test_build_authorize_url_includes_pkce_and_state() -> None:
     """Verifier is used to compute the S256 challenge embedded in the URL."""
     gateway = TwitterGateway()
-    url = gateway.build_authorize_url(state="ST", code_verifier="abcdef")
+    url = await gateway.build_authorize_url(state="ST", code_verifier="abcdef")
     assert url.startswith(AUTHORIZE_URL)
     assert "state=ST" in url
     assert "code_challenge_method=S256" in url
     assert f"code_challenge={_pkce_challenge_for('abcdef')}" in url
 
 
-def test_build_authorize_url_requires_verifier() -> None:
+@pytest.mark.asyncio
+async def test_build_authorize_url_requires_verifier() -> None:
     """A missing verifier is a programmer error (Twitter mandates PKCE)."""
     gateway = TwitterGateway()
     with pytest.raises(ValueError):
-        gateway.build_authorize_url(state="ST", code_verifier=None)
+        await gateway.build_authorize_url(state="ST", code_verifier=None)
 
 
 # ---- Exchange code ----------------------------------------------------------
