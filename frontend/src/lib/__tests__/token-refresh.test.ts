@@ -1,27 +1,30 @@
 // @vitest-environment node
 // Node environment: ky's AbortSignal must come from the same realm as fetch,
-// which jsdom breaks. `window` is stubbed below with just what the code uses.
+// which jsdom breaks. `window`/`navigator` are stubbed with just what the code uses.
+//
+// Node's fetch has no cookie jar, so the fake backend models the HttpOnly
+// refresh cookie as server-side state (`session`) and the tests check that
+// every auth call is sent with `credentials: 'include'`.
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { api, setTokenAccessor } from '../api';
 import {
-  __resetRefreshStateForTests,
-  ACCESS_TOKEN_KEY,
+  __resetAuthStateForTests,
   getAccessToken,
-  getRefreshToken,
-  REFRESH_TOKEN_KEY,
+  purgeLegacyTokens,
   refreshAccessToken,
   SESSION_EXPIRED_EVENT,
+  storeTokens,
 } from '../auth-tokens';
 
 const API = 'http://localhost:8000/api/v1';
 
-// ---- Fake browser storage + events -------------------------------------------
+// ---- Fake browser ---------------------------------------------------------------
 
 class MemoryStorage {
-  private store = new Map<string, string>();
+  store = new Map<string, string>();
   getItem(k: string): string | null {
     return this.store.get(k) ?? null;
   }
@@ -34,110 +37,134 @@ class MemoryStorage {
 }
 
 const fakeWindow = Object.assign(new EventTarget(), { localStorage: new MemoryStorage() });
+const lockRequest = vi.fn((_name: string, fn: () => Promise<unknown>) => fn());
 vi.stubGlobal('window', fakeWindow);
+vi.stubGlobal('navigator', { locks: { request: lockRequest } });
 
-function seed(access: string | null, refresh: string | null): void {
-  fakeWindow.localStorage = new MemoryStorage();
-  if (access) fakeWindow.localStorage.setItem(ACCESS_TOKEN_KEY, access);
-  if (refresh) fakeWindow.localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
-}
+// ---- Fake backend -----------------------------------------------------------------
 
-// ---- Fake backend -------------------------------------------------------------
-
-/** Access tokens the fake backend currently accepts. */
+/** Whether the browser holds a valid refresh cookie. */
+let session: 'valid' | 'revoked' | 'server-error' = 'valid';
 let validAccess = new Set<string>();
 let refreshCalls = 0;
-let refreshHandler: (refreshToken: string) => Response;
+let refreshBodies: string[] = [];
+let refreshCredentials: RequestCredentials[] = [];
+let meCalls = 0;
 
-function rotatingRefresh(): (refreshToken: string) => Response {
-  return (rt) => {
-    const n = refreshCalls;
-    validAccess = new Set([`access-${n}`]);
-    return HttpResponse.json({
-      data: { workspace_id: 'ws-1', access_token: `access-${n}`, refresh_token: `${rt}-r${n}` },
-      meta: {},
-    });
-  };
-}
+const authed = (request: Request): boolean =>
+  validAccess.has(request.headers.get('Authorization')?.replace('Bearer ', '') ?? '');
 
 const server = setupServer(
   http.post(`${API}/auth/refresh`, async ({ request }) => {
     refreshCalls += 1;
-    const { refresh_token } = (await request.json()) as { refresh_token: string };
-    return refreshHandler(refresh_token);
+    refreshBodies.push(await request.text());
+    refreshCredentials.push(request.credentials);
+    if (request.headers.get('Content-Type') !== 'application/json') {
+      return HttpResponse.json({ status: 415 }, { status: 415 });
+    }
+    if (session === 'server-error') return HttpResponse.json({ status: 503 }, { status: 503 });
+    if (session === 'revoked') {
+      return HttpResponse.json({ title: 'Refresh token revoked', status: 401 }, { status: 401 });
+    }
+    const token = `access-${refreshCalls}`;
+    validAccess = new Set([token]);
+    return HttpResponse.json({ data: { workspace_id: 'ws-1', access_token: token }, meta: {} });
   }),
   http.get(`${API}/auth/me`, ({ request }) => {
-    const token = request.headers.get('Authorization')?.replace('Bearer ', '') ?? '';
-    if (!validAccess.has(token)) {
-      return HttpResponse.json({ title: 'Access token expired', status: 401 }, { status: 401 });
-    }
-    return HttpResponse.json({ data: { id: 'u1', email: 'a@b.c' }, meta: {} });
+    meCalls += 1;
+    if (!authed(request)) return HttpResponse.json({ status: 401 }, { status: 401 });
+    return HttpResponse.json({ data: { id: 'u1' }, meta: {} });
   }),
   http.post(`${API}/posts`, async ({ request }) => {
-    const token = request.headers.get('Authorization')?.replace('Bearer ', '') ?? '';
-    if (!validAccess.has(token)) return HttpResponse.json({ status: 401 }, { status: 401 });
-    return HttpResponse.json({ data: { echoed: await request.json() }, meta: {} }, { status: 201 });
+    if (!authed(request)) return HttpResponse.json({ status: 401 }, { status: 401 });
+    return HttpResponse.json({ data: { echoed: await request.json() } }, { status: 201 });
   }),
-  http.post(`${API}/auth/login`, () =>
-    HttpResponse.json({ title: 'Invalid credentials', status: 401 }, { status: 401 }),
+  http.post(`${API}/auth/login`, ({ request }) =>
+    HttpResponse.json(
+      { title: 'Invalid credentials', status: 401, credentials: request.credentials },
+      { status: 401 },
+    ),
   ),
+  http.post(`${API}/auth/logout`, () => new HttpResponse(null, { status: 204 })),
 );
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterAll(() => server.close());
 beforeEach(() => {
-  __resetRefreshStateForTests();
-  refreshCalls = 0;
+  __resetAuthStateForTests();
+  fakeWindow.localStorage = new MemoryStorage();
+  session = 'valid';
   validAccess = new Set();
-  refreshHandler = rotatingRefresh();
+  refreshCalls = 0;
+  refreshBodies = [];
+  refreshCredentials = [];
+  meCalls = 0;
+  lockRequest.mockClear();
   setTokenAccessor(async () => getAccessToken());
 });
 afterEach(() => server.resetHandlers());
 
-// ---- Tests --------------------------------------------------------------------
+const holdToken = (token: string): void => storeTokens({ access_token: token });
 
-describe('api client token refresh', () => {
-  it('passes through when the access token is still valid', async () => {
-    seed('good', 'rt');
+// ---- Tests ------------------------------------------------------------------------
+
+describe('api client with an in-memory access token', () => {
+  it('uses the held token without refreshing', async () => {
+    holdToken('good');
     validAccess = new Set(['good']);
 
-    await expect(api.get('auth/me').json()).resolves.toEqual({ id: 'u1', email: 'a@b.c' });
+    await expect(api.get('auth/me').json()).resolves.toEqual({ id: 'u1' });
     expect(refreshCalls).toBe(0);
   });
 
-  it('refreshes on 401, stores the rotated tokens and retries the request', async () => {
-    seed('expired', 'rt');
+  it('after a reload, gets a token from the refresh cookie before the first call', async () => {
+    // Memory is empty, as after a page reload.
+    await expect(api.get('auth/me').json()).resolves.toEqual({ id: 'u1' });
 
-    await expect(api.get('auth/me').json()).resolves.toEqual({ id: 'u1', email: 'a@b.c' });
     expect(refreshCalls).toBe(1);
+    expect(meCalls).toBe(1); // no wasted 401 round trip
     expect(getAccessToken()).toBe('access-1');
-    expect(getRefreshToken()).toBe('rt-r1');
   });
 
-  it('replays the request body on retry', async () => {
-    seed('expired', 'rt');
+  it('sends refresh as JSON {} with credentials, never a token in the body', async () => {
+    await refreshAccessToken(null);
+
+    expect(refreshBodies).toEqual(['{}']);
+    expect(refreshCredentials).toEqual(['include']);
+  });
+
+  it('refreshes on 401 and retries the request with its body', async () => {
+    holdToken('expired');
 
     const result = await api.post('posts', { json: { content: 'hello' } }).json();
+
     expect(result).toEqual({ echoed: { content: 'hello' } });
+    expect(refreshCalls).toBe(1);
+    expect(getAccessToken()).toBe('access-1');
   });
 
-  it('shares one refresh between concurrent 401s', async () => {
-    seed('expired', 'rt');
+  it('shares one refresh between concurrent requests', async () => {
+    holdToken('expired');
 
-    const results = await Promise.all([
+    await Promise.all([
       api.get('auth/me').json(),
       api.get('auth/me').json(),
       api.post('posts', { json: { n: 1 } }).json(),
     ]);
 
-    expect(results).toHaveLength(3);
     expect(refreshCalls).toBe(1);
   });
 
-  it('expires the session when the refresh token is rejected', async () => {
-    seed('expired', 'revoked');
-    refreshHandler = () =>
-      HttpResponse.json({ title: 'Refresh token revoked', status: 401 }, { status: 401 });
+  it('takes the cross-tab lock for each refresh', async () => {
+    await refreshAccessToken(null);
+
+    expect(lockRequest).toHaveBeenCalledOnce();
+    expect(lockRequest.mock.calls[0]?.[0]).toBe('postweave:auth-refresh');
+  });
+
+  it('expires the session when the refresh cookie is rejected', async () => {
+    holdToken('expired');
+    session = 'revoked';
     const onExpired = vi.fn();
     fakeWindow.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
 
@@ -145,61 +172,77 @@ describe('api client token refresh', () => {
 
     expect(onExpired).toHaveBeenCalledOnce();
     expect(getAccessToken()).toBeNull();
-    expect(getRefreshToken()).toBeNull();
     fakeWindow.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
   });
 
-  it('keeps the tokens when the refresh endpoint has a server error', async () => {
-    seed('expired', 'rt');
-    refreshHandler = () => HttpResponse.json({ status: 503 }, { status: 503 });
-
-    await expect(api.get('auth/me').json()).rejects.toMatchObject({ response: { status: 401 } });
-    expect(getAccessToken()).toBe('expired');
-    expect(getRefreshToken()).toBe('rt');
-  });
-
-  it('does not loop when the retried request is also rejected', async () => {
-    seed('expired', 'rt');
-    refreshHandler = () =>
-      HttpResponse.json({ data: { access_token: 'still-bad', refresh_token: 'rt2' } });
+  it('after a reload with no valid cookie, fails once without looping', async () => {
+    session = 'revoked';
 
     await expect(api.get('auth/me').json()).rejects.toMatchObject({ response: { status: 401 } });
     expect(refreshCalls).toBe(1);
   });
 
-  it('never refreshes for a failed login', async () => {
-    seed('whatever', 'rt');
+  it('keeps the held token when the refresh endpoint has a server error', async () => {
+    holdToken('expired');
+    session = 'server-error';
 
-    await expect(
-      api.post('auth/login', { json: { email: 'a@b.c', password: 'x' } }).json(),
-    ).rejects.toMatchObject({ response: { status: 401 } });
+    await expect(api.get('auth/me').json()).rejects.toMatchObject({ response: { status: 401 } });
+    expect(getAccessToken()).toBe('expired');
+  });
+
+  it('does not loop when the retried request is also rejected', async () => {
+    holdToken('expired');
+    server.use(
+      http.post(`${API}/auth/refresh`, () => {
+        refreshCalls += 1;
+        return HttpResponse.json({ data: { access_token: 'still-bad' } });
+      }),
+    );
+
+    await expect(api.get('auth/me').json()).rejects.toMatchObject({ response: { status: 401 } });
+    expect(refreshCalls).toBe(1);
+  });
+
+  it('never refreshes around login, and sends login with credentials', async () => {
+    const err = await api
+      .post('auth/login', { json: { email: 'a@b.c', password: 'x' } })
+      .json()
+      .catch((e: { response: Response }) => e.response.json());
+
+    expect(err).toMatchObject({ status: 401, credentials: 'include' });
     expect(refreshCalls).toBe(0);
   });
 
-  it('does not refresh anonymous requests', async () => {
-    seed(null, 'rt');
-
-    await expect(api.get('auth/me').json()).rejects.toMatchObject({ response: { status: 401 } });
+  it('logout does not trigger a refresh', async () => {
+    await api.post('auth/logout', { json: {} });
     expect(refreshCalls).toBe(0);
   });
 });
 
-describe('refreshAccessToken', () => {
-  it('reuses a token another request or tab already refreshed', async () => {
-    seed('newer', 'rt');
+describe('token storage', () => {
+  it('reuses a token another request already refreshed', async () => {
+    holdToken('newer');
 
     await expect(refreshAccessToken('older')).resolves.toBe('newer');
     expect(refreshCalls).toBe(0);
   });
 
-  it('expires the session when there is no refresh token', async () => {
-    seed('expired', null);
-    const onExpired = vi.fn();
-    fakeWindow.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  it('purges tokens older builds left in localStorage', () => {
+    fakeWindow.localStorage.setItem('postweave:access_token', 'old-access');
+    fakeWindow.localStorage.setItem('postweave:refresh_token', 'old-refresh');
+    fakeWindow.localStorage.setItem('unrelated', 'keep');
 
-    await expect(refreshAccessToken('expired')).resolves.toBeNull();
-    expect(onExpired).toHaveBeenCalledOnce();
-    expect(refreshCalls).toBe(0);
-    fakeWindow.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    purgeLegacyTokens();
+
+    expect(fakeWindow.localStorage.getItem('postweave:access_token')).toBeNull();
+    expect(fakeWindow.localStorage.getItem('postweave:refresh_token')).toBeNull();
+    expect(fakeWindow.localStorage.getItem('unrelated')).toBe('keep');
+  });
+
+  it('never writes tokens to localStorage', async () => {
+    holdToken('some-token');
+    await refreshAccessToken(null);
+
+    expect([...fakeWindow.localStorage.store.keys()]).toEqual([]);
   });
 });

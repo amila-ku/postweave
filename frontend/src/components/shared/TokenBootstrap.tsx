@@ -3,7 +3,7 @@
 import { useState } from 'react';
 
 import { setTokenAccessor } from '@/lib/api';
-import { getAccessToken } from '@/lib/auth-tokens';
+import { getAccessToken, purgeLegacyTokens } from '@/lib/auth-tokens';
 
 /**
  * Wires the ky client's token accessor to the local access token store.
@@ -16,11 +16,13 @@ import { getAccessToken } from '@/lib/auth-tokens';
  * `useState` initialiser so requests fired in sibling effects already see
  * the bearer header on their first attempt.
  *
- * TODO: replace with httpOnly cookie session via NextAuth — for the foundation
- * we read the access token from localStorage under `postweave:access_token`.
+ * The access token is held in memory and the refresh token is an HttpOnly
+ * cookie (ADR-017); see lib/auth-tokens.ts. Also purges tokens that older
+ * builds left in localStorage.
  */
 export function TokenBootstrap(): null {
   useState(() => {
+    purgeLegacyTokens();
     setTokenAccessor(async () => getAccessToken());
     return null;
   });

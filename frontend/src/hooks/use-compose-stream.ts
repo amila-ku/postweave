@@ -134,7 +134,7 @@ export function useComposeStream(): UseComposeStream {
         });
       let response: Response;
       try {
-        const token = getAccessToken();
+        const token = getAccessToken() ?? (await refreshAccessToken(null));
         response = await send(token);
         if (response.status === 401 && token) {
           // Access token expired: refresh once and resend.

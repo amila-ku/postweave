@@ -26,6 +26,7 @@ Each ADR records a significant architectural decision: the context that led to i
 | [014](014-load-testing-strategy.md) | Load Testing Strategy | ✅ Accepted | All modules · **Amended ADR-015** |
 | [015](015-conversational-ui-agui.md) | Conversational UI Architecture and AG-UI / A2UI Protocol | ✅ Accepted | Frontend, Compose module |
 | [016](016-postforme-provider.md) | Post for Me as the Social Provider, with Per-Channel Provider Routing | ✅ Accepted | Channels, Scheduler · **Defers ADR-013** |
+| [017](017-refresh-token-httponly-cookie.md) | Refresh Token in an HttpOnly Cookie, Access Token in Memory | ✅ Accepted | Auth module, frontend API client · **Refines ADR-003** |
 
 ---
 

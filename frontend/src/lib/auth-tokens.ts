@@ -1,131 +1,128 @@
 /**
- * Access/refresh token storage and refresh-token rotation.
+ * Access-token holder and refresh-token rotation (ADR-017).
  *
- * Tokens live in localStorage for now (see TokenBootstrap.tsx for the planned
- * move to httpOnly cookies). The access token expires after 15 minutes; when
- * an API call gets a 401, callers ask `refreshAccessToken()` for a new one.
+ * - The access token (15 min) lives only in this module's memory. It is never
+ *   written to localStorage, so a script injected into the page can't lift a
+ *   long-lived credential from storage.
+ * - The refresh token (7 days) is an HttpOnly cookie set by the API. This code
+ *   never sees it; `credentials: 'include'` makes the browser send it to
+ *   `/api/v1/auth/*`.
+ * - After a reload the memory is empty, so the first API call gets a new
+ *   access token from `refreshAccessToken()`.
  *
- * The backend rotates refresh tokens: each `POST /auth/refresh` revokes the
- * token it was given. So concurrent refreshes would invalidate each other.
- * `refreshAccessToken()` therefore runs at most one refresh at a time, and
- * skips refreshing when the stored access token has already changed (another
- * request or another tab refreshed first).
+ * The backend rotates refresh tokens (each refresh revokes the cookie it was
+ * sent). Refreshes are therefore serialised: one in-flight refresh per tab,
+ * and across tabs (which share the cookie) via the Web Locks API, so two tabs
+ * never present the same cookie and revoke each other's session.
  *
  * Plain `fetch` on purpose: this module sits below the ky client in api.ts.
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-
-export const ACCESS_TOKEN_KEY = 'postweave:access_token';
-export const REFRESH_TOKEN_KEY = 'postweave:refresh_token';
+const REFRESH_LOCK = 'postweave:auth-refresh';
 
 /** Fired on `window` when the session can't be renewed and the user must log in again. */
 export const SESSION_EXPIRED_EVENT = 'postweave:session-expired';
 
+// Pre-ADR-017 builds kept both tokens in localStorage under these keys.
+const LEGACY_STORAGE_KEYS = ['postweave:access_token', 'postweave:refresh_token'];
+
+let accessToken: string | null = null;
+let inflight: Promise<string | null> | null = null;
+
+const isBrowser = (): boolean => typeof window !== 'undefined';
+
 export interface StoredTokens {
   access_token: string;
-  refresh_token?: string;
 }
 
 export function getAccessToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return window.localStorage.getItem(ACCESS_TOKEN_KEY);
+  return isBrowser() ? accessToken : null;
 }
 
-export function getRefreshToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return window.localStorage.getItem(REFRESH_TOKEN_KEY);
-}
-
+/** Keep the access token from a login/signup/refresh response (memory only). */
 export function storeTokens(tokens: StoredTokens): void {
-  if (typeof window === 'undefined') return;
-  window.localStorage.setItem(ACCESS_TOKEN_KEY, tokens.access_token);
-  if (tokens.refresh_token) {
-    window.localStorage.setItem(REFRESH_TOKEN_KEY, tokens.refresh_token);
-  }
+  if (!isBrowser()) return; // never hold a user's token in shared server memory
+  accessToken = tokens.access_token;
 }
 
+/** Forget the access token. The refresh cookie is cleared by `POST /auth/logout`. */
 export function clearTokens(): void {
-  if (typeof window === 'undefined') return;
-  window.localStorage.removeItem(ACCESS_TOKEN_KEY);
-  window.localStorage.removeItem(REFRESH_TOKEN_KEY);
+  accessToken = null;
+}
+
+/** Remove tokens that older builds left in localStorage. Safe to call repeatedly. */
+export function purgeLegacyTokens(): void {
+  if (!isBrowser()) return;
+  try {
+    for (const key of LEGACY_STORAGE_KEYS) window.localStorage.removeItem(key);
+  } catch {
+    // storage unavailable (privacy mode): nothing to purge
+  }
 }
 
 function expireSession(): void {
   clearTokens();
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
-  }
+  if (isBrowser()) window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
 }
 
-let inflight: Promise<string | null> | null = null;
-
 /**
- * Return a fresh access token after `failedToken` was rejected with a 401,
- * or `null` if the session can't be renewed.
+ * Return a fresh access token, or `null` if the session can't be renewed.
  *
- * - If the stored access token already differs from `failedToken`, someone
- *   else refreshed: return the stored one without calling the API.
- * - Concurrent callers share one in-flight refresh.
- * - If the refresh token is rejected (expired, revoked, missing), tokens are
- *   cleared and SESSION_EXPIRED_EVENT fires.
- * - On a network error or 5xx, tokens are kept (the session may still be
- *   valid) and `null` is returned so the original 401 surfaces.
+ * Pass the token that was just rejected (or `null` when there was none, e.g.
+ * right after a reload). If the held token already differs from it, another
+ * request refreshed first and that token is returned without an API call.
+ *
+ * - Refresh cookie rejected or missing (4xx): token cleared and
+ *   SESSION_EXPIRED_EVENT fires.
+ * - Network error or 5xx: `null`, nothing cleared (the session may be fine).
  */
 export function refreshAccessToken(failedToken: string | null): Promise<string | null> {
-  const current = getAccessToken();
-  if (current && current !== failedToken) return Promise.resolve(current);
+  if (accessToken && accessToken !== failedToken) return Promise.resolve(accessToken);
   if (!inflight) {
-    inflight = doRefresh().finally(() => {
+    inflight = withCrossTabLock(doRefresh).finally(() => {
       inflight = null;
     });
   }
   return inflight;
 }
 
-async function doRefresh(): Promise<string | null> {
-  const refreshToken = getRefreshToken();
-  if (!refreshToken) {
-    expireSession();
-    return null;
-  }
+function withCrossTabLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = isBrowser() ? navigator.locks : undefined;
+  return locks ? locks.request(REFRESH_LOCK, fn) : fn();
+}
 
+async function doRefresh(): Promise<string | null> {
   let response: Response;
   try {
     response = await fetch(`${API_URL}/api/v1/auth/refresh`, {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: refreshToken }),
+      body: '{}',
     });
   } catch {
     return null;
   }
 
   if (!response.ok) {
-    // Another tab may have rotated the token while this request was in
-    // flight; if so, its new tokens are already stored.
-    if (getRefreshToken() !== refreshToken) return getAccessToken();
     if (response.status >= 400 && response.status < 500) expireSession();
     return null;
   }
 
   try {
-    const body = (await response.json()) as {
-      data?: StoredTokens;
-    } & Partial<StoredTokens>;
-    const tokens = body.data ?? body;
-    if (!tokens.access_token) return null;
-    storeTokens({
-      access_token: tokens.access_token,
-      refresh_token: tokens.refresh_token,
-    });
-    return tokens.access_token;
+    const body = (await response.json()) as { data?: StoredTokens } & Partial<StoredTokens>;
+    const token = (body.data ?? body).access_token;
+    if (!token) return null;
+    storeTokens({ access_token: token });
+    return token;
   } catch {
     return null;
   }
 }
 
-/** Test hook: forget any in-flight refresh. */
-export function __resetRefreshStateForTests(): void {
+/** Test hook: reset module state between tests. */
+export function __resetAuthStateForTests(): void {
+  accessToken = null;
   inflight = null;
 }

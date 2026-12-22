@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/lib/api';
-import { clearTokens, getRefreshToken, storeTokens } from '@/lib/auth-tokens';
+import { clearTokens, storeTokens } from '@/lib/auth-tokens';
 
 export { clearTokens, storeTokens };
 
@@ -36,7 +36,8 @@ export interface SignupInput {
 
 export interface AuthTokens {
   access_token: string;
-  refresh_token?: string;
+  /** When the session (HttpOnly refresh cookie) ends. */
+  refresh_token_expires_at?: string;
   token_type?: string;
   expires_in?: number;
 }
@@ -81,13 +82,9 @@ export function useLogout() {
   const queryClient = useQueryClient();
   return useMutation<void, Error, void>({
     mutationFn: async () => {
-      const refreshToken = getRefreshToken();
-      if (!refreshToken) return;
       try {
-        // Revokes the refresh token server-side (returns 204, no body).
-        await api.post('auth/logout', {
-          json: { refresh_token: refreshToken },
-        });
+        // Revokes the refresh token and clears its HttpOnly cookie (204).
+        await api.post('auth/logout', { json: {} });
       } catch {
         // Swallow — local logout still proceeds.
       }
