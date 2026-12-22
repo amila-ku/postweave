@@ -9,7 +9,7 @@ from __future__ import annotations
 from uuid import UUID
 
 import jwt
-from fastapi import Depends, Header
+from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from core.exceptions import AuthenticationError
@@ -21,9 +21,14 @@ _bearer = HTTPBearer(auto_error=False)
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    x_workspace_id: str | None = Header(default=None, alias="X-Workspace-Id"),
 ) -> CurrentUser:
     """Resolve the calling user from a Bearer access token.
+
+    The active workspace comes only from the signed ``workspace_id`` claim,
+    which login/refresh set after checking membership. There is deliberately
+    no header override: an unsigned header would let any user act in another
+    workspace. To switch workspace, call ``POST /auth/refresh`` with
+    ``workspace_id``.
 
     Raises AuthenticationError on missing/invalid/expired tokens.
     """
@@ -45,7 +50,7 @@ async def get_current_user(
     except (KeyError, ValueError) as exc:
         raise AuthenticationError("Malformed token subject") from exc
 
-    workspace_id_str = x_workspace_id or claims.get("workspace_id")
+    workspace_id_str = claims.get("workspace_id")
     workspace_id: UUID | None
     try:
         workspace_id = UUID(workspace_id_str) if workspace_id_str else None

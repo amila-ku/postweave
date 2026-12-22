@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from core.exceptions import (
     AuthenticationError,
+    AuthorizationError,
     ConflictError,
     NotFoundError,
 )
@@ -46,3 +47,10 @@ class RefreshTokenExpiredError(AuthenticationError):
 
     error_type = "https://postweave.dev/errors/refresh-token-expired"
     title = "Refresh token expired"
+
+
+class WorkspaceAccessDeniedError(AuthorizationError):
+    """Raised when a user asks for a token scoped to a workspace they don't belong to."""
+
+    error_type = "https://postweave.dev/errors/workspace-access-denied"
+    title = "Workspace access denied"

@@ -159,6 +159,20 @@ class SQLAlchemyWorkspaceMemberRepository(WorkspaceMemberRepository):
         row = (await self._session.execute(stmt)).scalar_one_or_none()
         return self._to_entity(row) if row else None
 
+    async def list_active_by_user(self, user_id: UUID) -> list[WorkspaceMember]:
+        """Return the user's memberships in non-deleted workspaces, oldest first."""
+        stmt = (
+            select(WorkspaceMemberORM)
+            .join(WorkspaceORM, WorkspaceORM.id == WorkspaceMemberORM.workspace_id)
+            .where(
+                WorkspaceMemberORM.user_id == user_id,
+                WorkspaceORM.deleted_at.is_(None),
+            )
+            .order_by(WorkspaceMemberORM.created_at.asc(), WorkspaceMemberORM.id.asc())
+        )
+        rows = (await self._session.execute(stmt)).scalars().all()
+        return [self._to_entity(r) for r in rows]
+
     async def delete_for_workspace(self, workspace_id: UUID) -> None:
         """Remove every membership for the workspace."""
         stmt = select(WorkspaceMemberORM).where(WorkspaceMemberORM.workspace_id == workspace_id)

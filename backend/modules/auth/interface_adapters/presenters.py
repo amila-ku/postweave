@@ -28,6 +28,12 @@ class UserResponse(BaseModel):
     created_at: datetime | None = None
 
 
+class MeResponse(UserResponse):
+    """HTTP response body for ``GET /auth/me``."""
+
+    default_workspace_id: UUID | None = None
+
+
 class TokenPairResponse(BaseModel):
     """Access + refresh token pair returned alongside auth responses."""
 
@@ -49,12 +55,14 @@ class LoginResponse(BaseModel):
     """HTTP response body for ``POST /auth/login``."""
 
     user: UserResponse
+    workspace_id: UUID | None
     tokens: TokenPairResponse
 
 
 class RefreshTokensResponse(BaseModel):
     """HTTP response body for ``POST /auth/refresh``."""
 
+    workspace_id: UUID | None
     access_token: str
     refresh_token: str
     refresh_token_expires_at: datetime
@@ -111,6 +119,7 @@ class AuthPresenter:
                 email_verified_at=output.user.email_verified_at,
                 created_at=output.user.created_at,
             ),
+            workspace_id=output.workspace_id,
             tokens=TokenPairResponse(
                 access_token=output.tokens.access_token,
                 refresh_token=output.tokens.refresh_token,
@@ -122,18 +131,20 @@ class AuthPresenter:
     def refresh(output: RefreshTokensOutput) -> RefreshTokensResponse:
         """Translate :class:`RefreshTokensOutput` to :class:`RefreshTokensResponse`."""
         return RefreshTokensResponse(
+            workspace_id=output.workspace_id,
             access_token=output.tokens.access_token,
             refresh_token=output.tokens.refresh_token,
             refresh_token_expires_at=output.tokens.refresh_token_expires_at,
         )
 
     @staticmethod
-    def me(output: GetMeOutput) -> UserResponse:
-        """Translate :class:`GetMeOutput` to :class:`UserResponse`."""
-        return AuthPresenter._user_response(
-            user_id=output.user.id,
+    def me(output: GetMeOutput) -> MeResponse:
+        """Translate :class:`GetMeOutput` to :class:`MeResponse`."""
+        return MeResponse(
+            id=output.user.id,
             email=output.user.email,
             full_name=output.user.full_name,
             email_verified_at=output.user.email_verified_at,
             created_at=output.user.created_at,
+            default_workspace_id=output.default_workspace_id,
         )

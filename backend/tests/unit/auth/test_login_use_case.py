@@ -15,7 +15,15 @@ from modules.auth.use_cases.ports import (
     PasswordHasherPort,
     RefreshTokenRepository,
     UserRepository,
+    WorkspaceAccessPort,
 )
+
+
+def _build_access(default: object = None) -> WorkspaceAccessPort:
+    """Return a workspace-access port whose default workspace is configurable."""
+    access = AsyncMock(spec=WorkspaceAccessPort)
+    access.default_workspace_id.return_value = default
+    return access
 
 
 def _build_user(*, deleted: bool = False) -> User:
@@ -54,6 +62,7 @@ async def test_login_happy_path_returns_user_and_token_pair() -> None:
             user_repo=user_repo,
             refresh_token_repo=refresh_repo,
             password_hasher=_build_hasher(verify_returns=True),
+            workspace_access=_build_access(),
         )
         output = await use_case.execute(
             LoginInput(email="Dave@Example.com", password="hunter2hunter2")
@@ -76,6 +85,7 @@ async def test_login_rejects_unknown_email() -> None:
         user_repo=user_repo,
         refresh_token_repo=refresh_repo,
         password_hasher=_build_hasher(verify_returns=True),
+        workspace_access=_build_access(),
     )
 
     with pytest.raises(InvalidCredentialsError):
@@ -95,6 +105,7 @@ async def test_login_rejects_bad_password() -> None:
         user_repo=user_repo,
         refresh_token_repo=refresh_repo,
         password_hasher=_build_hasher(verify_returns=False),
+        workspace_access=_build_access(),
     )
 
     with pytest.raises(InvalidCredentialsError):

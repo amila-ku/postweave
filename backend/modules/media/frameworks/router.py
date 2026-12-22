@@ -44,7 +44,9 @@ router = APIRouter(prefix="/media", tags=["media"])
 def _require_workspace(current_user: CurrentUser) -> UUID:
     """Return the caller's active workspace id, raising 403 if absent."""
     if current_user.workspace_id is None:
-        raise AuthorizationError("Active workspace is required (set X-Workspace-Id header)")
+        raise AuthorizationError(
+            "Active workspace is required (log in again, or refresh with workspace_id)"
+        )
     return current_user.workspace_id
 
 
