@@ -63,6 +63,7 @@ Next.js 14 App Router, TypeScript strict (`noUncheckedIndexedAccess: true`), des
 - `infra/otel/collector-config.yaml` — OTLP gRPC/HTTP receivers, debug exporter
 - `infra/load-tests/scheduling-burst.js` — k6 scenario per ADR-014
 - `docs/runbooks/local-development.md` — startup, reset, debugging
+- `docs/runbooks/postforme-rollout.md` — Post for Me setup, first live test and rollout checklist
 
 ---
 
@@ -172,7 +173,9 @@ postweave/
 ├── docs/
 │   ├── HANDOFF.md                  (this file)
 │   ├── adr/                        (16 ADRs, kept from original)
-│   └── runbooks/local-development.md
+│   └── runbooks/
+│       ├── local-development.md
+│       └── postforme-rollout.md
 └── infra/
     ├── otel/collector-config.yaml
     └── load-tests/scheduling-burst.js
