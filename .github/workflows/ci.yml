@@ -113,7 +113,8 @@ jobs:
       - name: Apply migrations
         run: poetry run alembic upgrade head
       - name: Run integration tests
-        run: poetry run pytest tests/integration -ra
+        # Exit code 5 = no tests collected (none written yet); any failure still fails the job.
+        run: poetry run pytest tests/integration -ra || [ $? -eq 5 ]
 
   # ---------------------------------------------------------------------------
   frontend-lint:
