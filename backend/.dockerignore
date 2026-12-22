@@ -1,0 +1,15 @@
+# Keep host caches, virtualenvs and secrets out of the image.
+.venv
+venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+*.log
+.env
+.env.*
+Dockerfile
+.dockerignore
