@@ -88,4 +88,5 @@ refreshes across tabs (which share the cookie) with the Web Locks API.
 - [x] Frontend: in-memory access token, `credentials: 'include'`, cross-tab lock,
       purge of legacy localStorage tokens.
 - [ ] Add a Content-Security-Policy header (defence in depth).
-- [ ] Before production: confirm app and API hostnames are same-site.
+- [ ] Before production: work through section 1 of
+      [production-readiness.md](../runbooks/production-readiness.md).
