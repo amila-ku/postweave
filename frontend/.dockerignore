@@ -1,0 +1,15 @@
+# Host build artefacts must never enter the image: node_modules from macOS
+# carries darwin-only native packages (e.g. @next/swc-darwin-arm64) that break
+# Turbopack inside the Linux container.
+node_modules
+.next
+out
+coverage
+playwright-report
+test-results
+tsconfig.tsbuildinfo
+*.log
+.env
+.env.*
+Dockerfile
+.dockerignore
