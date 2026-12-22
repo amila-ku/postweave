@@ -31,6 +31,21 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * HTTP status of an error thrown by `api`. ky throws `HTTPError`, which keeps
+ * the status on `error.response.status` (it has no `status` of its own).
+ * Returns undefined for network errors and timeouts.
+ */
+export function getErrorStatus(error: unknown): number | undefined {
+  if (error instanceof ApiError) return error.status;
+  if (error && typeof error === 'object') {
+    const e = error as { status?: unknown; response?: { status?: unknown } };
+    if (typeof e.response?.status === 'number') return e.response.status;
+    if (typeof e.status === 'number') return e.status;
+  }
+  return undefined;
+}
+
 let _tokenAccessor: () => Promise<string | null> = async () => null;
 
 /**

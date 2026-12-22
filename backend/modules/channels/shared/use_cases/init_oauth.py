@@ -22,7 +22,8 @@ from ..entities.oauth_state import OAuthState
 from .ports import ChannelOAuthPort, OAuthStateRepository
 
 # Platforms that require PKCE per §8 — keep this list in sync with each
-# gateway's `build_authorize_url`.
+# direct gateway's `build_authorize_url`. Provider-routed connects (ADR-016)
+# ignore the verifier, so generating one for them is harmless.
 _PKCE_PLATFORMS: frozenset[Platform] = frozenset({"twitter", "tiktok"})
 
 OAUTH_STATE_TTL_MINUTES = 10
@@ -104,9 +105,10 @@ class InitOAuthUseCase:
         )
         await self._state_repo.save(row)
 
-        authorize_url = self._oauth_port.build_authorize_url(
+        authorize_url = await self._oauth_port.build_authorize_url(
             state=state_value,
             code_verifier=code_verifier,
+            tenant_id=str(input_dto.workspace_id),
         )
         return InitOAuthOutput(
             authorize_url=authorize_url,

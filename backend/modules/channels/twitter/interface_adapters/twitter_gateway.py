@@ -173,11 +173,17 @@ class TwitterGateway(ChannelOAuthPort, ChannelPublisherPort):
     # ChannelOAuthPort
     # ------------------------------------------------------------------
 
-    def build_authorize_url(self, state: str, code_verifier: str | None) -> str:
+    async def build_authorize_url(
+        self,
+        state: str,
+        code_verifier: str | None,
+        tenant_id: str | None = None,
+    ) -> str:
         """Return the Twitter hosted-authorize URL.
 
         PKCE is required by Twitter's OAuth2 flow. We pass ``code_verifier``
         through :func:`_pkce_challenge_for` to build the S256 challenge.
+        ``tenant_id`` is ignored — Twitter is a direct (non-provider) flow.
         """
         if not code_verifier:
             raise ValueError("Twitter OAuth 2.0 requires a PKCE code_verifier")

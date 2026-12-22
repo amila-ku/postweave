@@ -7,16 +7,25 @@ adapter is selected here at the outermost layer.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 import httpx
 from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_db_session
+from modules.posts.frameworks.dependencies import (
+    get_post_channel_repository,
+    get_post_repository,
+)
+from modules.posts.use_cases.ports import PostChannelRepository, PostRepository
 
-from ..entities.channel import Platform
-from ..interface_adapters.factory import OAuthDispatcher, PublisherDispatcher
+from ..entities.channel import ChannelProvider, Platform
+from ..interface_adapters.factory import (
+    OAuthDispatcher,
+    PublisherDispatcher,
+    routed_provider,
+)
 from ..interface_adapters.repositories import (
     SQLAlchemyChannelRepository,
     SQLAlchemyOAuthStateRepository,
@@ -26,11 +35,12 @@ from ..use_cases.disconnect_channel import DisconnectChannelUseCase
 from ..use_cases.init_oauth import InitOAuthUseCase
 from ..use_cases.list_channels import ListChannelsUseCase
 from ..use_cases.ports import (
-    ChannelOAuthPort,
     ChannelRepository,
     OAuthStateRepository,
 )
+from ..use_cases.reconcile_provider_event import ReconcileProviderEventUseCase
 from ..use_cases.refresh_channel_token import RefreshChannelTokenUseCase
+from ..use_cases.sync_provider_channels import SyncProviderChannelsUseCase
 
 
 async def get_http_client() -> AsyncIterator[httpx.AsyncClient]:
@@ -71,11 +81,6 @@ def get_publisher_dispatcher(
 # ---- Use case factories ----------------------------------------------------
 
 
-def _resolve_oauth_port(platform: Platform, dispatcher: OAuthDispatcher) -> ChannelOAuthPort:
-    """Pick the right :class:`ChannelOAuthPort` for the given platform."""
-    return dispatcher.for_platform(platform)
-
-
 def get_init_oauth_use_case_factory(
     state_repo: OAuthStateRepository = Depends(get_oauth_state_repository),
     dispatcher: OAuthDispatcher = Depends(get_oauth_dispatcher),
@@ -83,9 +88,10 @@ def get_init_oauth_use_case_factory(
     """Return a callable that builds :class:`InitOAuthUseCase` for a platform."""
 
     def _build(platform: Platform) -> InitOAuthUseCase:
+        # New connections use the platform's routed provider (ADR-016).
         return InitOAuthUseCase(
             state_repo=state_repo,
-            oauth_port=_resolve_oauth_port(platform, dispatcher),
+            oauth_port=dispatcher.for_platform(platform),
         )
 
     return _build
@@ -99,10 +105,12 @@ def get_complete_oauth_use_case_factory(
     """Return a callable that builds :class:`CompleteOAuthUseCase` for a platform."""
 
     def _build(platform: Platform) -> CompleteOAuthUseCase:
+        # The code-exchange callback only exists for direct integrations
+        # (provider flows complete via sync), so pin the direct gateway.
         return CompleteOAuthUseCase(
             state_repo=state_repo,
             channel_repo=channel_repo,
-            oauth_port=_resolve_oauth_port(platform, dispatcher),
+            oauth_port=dispatcher.for_platform(platform, "direct"),
         )
 
     return _build
@@ -121,10 +129,12 @@ def get_disconnect_channel_use_case_factory(
 ):
     """Return a callable that builds :class:`DisconnectChannelUseCase` for a platform."""
 
-    def _build(platform: Platform) -> DisconnectChannelUseCase:
+    def _build(platform: Platform, provider: ChannelProvider) -> DisconnectChannelUseCase:
+        # Called with the channel's stored route so revocation goes to
+        # whoever actually holds the tokens.
         return DisconnectChannelUseCase(
             channel_repo=channel_repo,
-            oauth_port=_resolve_oauth_port(platform, dispatcher),
+            oauth_port=dispatcher.for_platform(platform, provider),
         )
 
     return _build
@@ -136,10 +146,43 @@ def get_refresh_channel_token_use_case_factory(
 ):
     """Return a callable that builds :class:`RefreshChannelTokenUseCase` for a platform."""
 
-    def _build(platform: Platform) -> RefreshChannelTokenUseCase:
+    def _build(platform: Platform, provider: ChannelProvider) -> RefreshChannelTokenUseCase:
         return RefreshChannelTokenUseCase(
             channel_repo=channel_repo,
-            oauth_port=_resolve_oauth_port(platform, dispatcher),
+            oauth_port=dispatcher.for_platform(platform, provider),
         )
 
     return _build
+
+
+def get_sync_provider_channels_use_case_factory(
+    channel_repo: ChannelRepository = Depends(get_channel_repository),
+    dispatcher: OAuthDispatcher = Depends(get_oauth_dispatcher),
+) -> Callable[[Platform], SyncProviderChannelsUseCase]:
+    """Return a callable that builds :class:`SyncProviderChannelsUseCase`.
+
+    Uses the platform's routed provider; raises ``UnsupportedPlatformError``
+    when the platform is routed to a direct integration (ADR-016).
+    """
+
+    def _build(platform: Platform) -> SyncProviderChannelsUseCase:
+        return SyncProviderChannelsUseCase(
+            channel_repo,
+            dispatcher.provider_accounts_for(platform),
+            provider=routed_provider(platform),
+        )
+
+    return _build
+
+
+def get_reconcile_provider_event_use_case(
+    channel_repo: ChannelRepository = Depends(get_channel_repository),
+    post_repo: PostRepository = Depends(get_post_repository),
+    post_channel_repo: PostChannelRepository = Depends(get_post_channel_repository),
+) -> ReconcileProviderEventUseCase:
+    """Build the provider-neutral webhook reconciler (ADR-016)."""
+    return ReconcileProviderEventUseCase(
+        channel_repo=channel_repo,
+        post_channel_repo=post_channel_repo,
+        post_repo=post_repo,
+    )

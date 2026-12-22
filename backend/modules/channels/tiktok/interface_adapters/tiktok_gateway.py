@@ -1,9 +1,14 @@
-"""TikTok gateway stub — Layer 3.
+"""TikTok DIRECT gateway placeholder — Layer 3 (ADR-016).
 
-Port-only placeholder. Per ADR-013 TikTok publishing requires app review
-(2-4 week lead time) and a two-phase async upload flow. Phase 1 leaves the
-class importable so the dispatcher can list it, but every method raises
-``NotImplementedError`` until app review is approved.
+Registered in the dispatcher as ``("direct", "tiktok")``. TikTok currently
+connects and publishes through Post for Me (see ``CHANNEL_PROVIDER_ROUTING``),
+so nothing routes here until a direct integration is built and the routing
+for ``tiktok`` is flipped to ``direct``. Fill in these methods following
+``twitter_gateway.py``; the ports, dispatcher, scheduler and refresh cron
+need no other change.
+
+Every method raises ``NotImplementedError`` until then. The class must stay
+importable so the dispatchers can list it.
 """
 
 from __future__ import annotations
@@ -24,7 +29,10 @@ from modules.channels.shared.use_cases.ports import (
 
 logger = get_logger(__name__)
 
-_NOT_IMPLEMENTED_MSG = "TikTok integration is not yet implemented — see ADR-013"
+_NOT_IMPLEMENTED_MSG = (
+    "Direct TikTok integration is not implemented yet — route tiktok through "
+    "Post for Me via CHANNEL_PROVIDER_ROUTING (ADR-016)"
+)
 
 
 class TikTokGateway(ChannelOAuthPort, ChannelPublisherPort):
@@ -47,7 +55,12 @@ class TikTokGateway(ChannelOAuthPort, ChannelPublisherPort):
 
     # ChannelOAuthPort -------------------------------------------------------
 
-    def build_authorize_url(self, state: str, code_verifier: str | None) -> str:
+    async def build_authorize_url(
+        self,
+        state: str,
+        code_verifier: str | None,
+        tenant_id: str | None = None,
+    ) -> str:
         """Stub: raise immediately — pending TikTok app review."""
         logger.warning("channels.tiktok.stub_invoked", method="build_authorize_url")
         raise NotImplementedError(_NOT_IMPLEMENTED_MSG)

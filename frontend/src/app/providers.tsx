@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import { useState, type ReactNode } from 'react';
 
+import { getErrorStatus } from '@/lib/api';
+
 /**
  * Top-level client providers. Wraps the app with TanStack Query.
  *
@@ -20,7 +22,8 @@ export function Providers({ children }: { children: ReactNode }): JSX.Element {
             gcTime: 5 * 60_000,
             refetchOnWindowFocus: false,
             retry: (failureCount, error) => {
-              if ((error as { status?: number })?.status === 401) return false;
+              const status = getErrorStatus(error);
+              if (status === 401 || status === 403) return false;
               return failureCount < 2;
             },
           },

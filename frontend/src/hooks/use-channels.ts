@@ -24,6 +24,8 @@ export interface Channel {
   avatar_url: string | null;
   external_account_id: string;
   status: ChannelStatus;
+  /** Who holds the platform tokens (ADR-016). */
+  provider?: 'direct' | 'postforme';
   scopes: string[];
   token_expires_at: string | null;
   created_at: string;
@@ -33,6 +35,13 @@ export interface Channel {
 export interface ConnectChannelResponse {
   authorize_url: string;
   state: string;
+}
+
+export interface SyncChannelsResponse {
+  workspace_id: string;
+  platform: Platform;
+  synced: number;
+  channels: Channel[];
 }
 
 export function useChannels() {
@@ -50,6 +59,17 @@ export function useConnectChannel() {
   return useMutation<ConnectChannelResponse, Error, Platform>({
     mutationFn: async (platform) =>
       api.post(`channels/${platform}/connect`).json<ConnectChannelResponse>(),
+  });
+}
+
+export function useSyncChannel() {
+  const queryClient = useQueryClient();
+  return useMutation<SyncChannelsResponse, Error, Platform>({
+    mutationFn: async (platform) =>
+      api.post(`channels/${platform}/sync`).json<SyncChannelsResponse>(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['channels'] });
+    },
   });
 }
 

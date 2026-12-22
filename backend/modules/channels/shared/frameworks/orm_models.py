@@ -31,6 +31,7 @@ class ChannelORM(Base):
             postgresql_where="deleted_at IS NULL",
         ),
         Index("ix_channels_token_expiry", "token_expires_at"),
+        Index("ix_channels_provider_account_id", "provider_account_id"),
     )
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
@@ -68,6 +69,10 @@ class ChannelORM(Base):
     )
 
     # Platform-specific extras
+    # ADR-016: "direct" = we hold encrypted tokens from our own platform app;
+    # "postforme" = Post for Me holds the tokens, only its account id is here.
+    provider: Mapped[str] = mapped_column(String(20), nullable=False, default="direct")
+    provider_account_id: Mapped[str | None] = mapped_column(String(255))
     tiktok_account_type: Mapped[str | None] = mapped_column(
         Enum("creator", "business", name="tiktok_account_type_enum")
     )

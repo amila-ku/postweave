@@ -7,7 +7,7 @@ import { AppShell } from '@/components/layout/AppShell';
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner';
 import { TokenBootstrap } from '@/components/shared/TokenBootstrap';
 import { useCurrentUser } from '@/hooks/use-auth';
-import { ApiError } from '@/lib/api';
+import { getErrorStatus } from '@/lib/api';
 
 /**
  * Protected route-group layout. Bootstraps the API client token accessor and
@@ -31,16 +31,13 @@ export default function AppLayout({
 
 function AuthGate({ children }: { children: ReactNode }): JSX.Element {
   const router = useRouter();
-  const { data, isLoading, isError, error } = useCurrentUser();
+  const { data, isLoading, isError, error, refetch } = useCurrentUser();
+  const status = isError ? getErrorStatus(error) : undefined;
+  const unauthenticated = status === 401 || status === 403;
 
   useEffect(() => {
-    if (!isError) return;
-    const status =
-      error instanceof ApiError ? error.status : (error as { status?: number })?.status;
-    if (status === 401 || status === 403) {
-      router.replace('/login');
-    }
-  }, [isError, error, router]);
+    if (unauthenticated) router.replace('/login');
+  }, [unauthenticated, router]);
 
   if (isLoading) {
     return (
@@ -50,8 +47,24 @@ function AuthGate({ children }: { children: ReactNode }): JSX.Element {
     );
   }
 
+  if (isError && !unauthenticated) {
+    // API down, network error or 5xx: say so instead of pretending to redirect.
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+        <p>Couldn't reach the Postweave API{status ? ` (HTTP ${status})` : ''}.</p>
+        <button
+          type="button"
+          onClick={() => void refetch()}
+          className="rounded-md border px-3 py-1.5 text-foreground hover:bg-muted"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+
   if (!data) {
-    // Either an error (redirect already issued) or no user — render nothing.
+    // Unauthenticated: the effect above is sending the user to /login.
     return (
       <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
         Redirecting…

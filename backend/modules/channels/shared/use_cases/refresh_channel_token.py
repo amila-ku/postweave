@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from ..entities.channel import Channel
+from ..entities.channel import PROVIDER_MANAGED, Channel
 from ..entities.exceptions import (
     ChannelNotFoundError,
     TokenRefreshFailedError,
@@ -61,7 +61,15 @@ class RefreshChannelTokenUseCase:
         if channel is None:
             raise ChannelNotFoundError(f"Channel {input_dto.channel_id} not found")
 
-        if not channel.refresh_token:
+        # ADR-016: provider-managed channels hold no refresh token of their
+        # own; the provider refreshes platform tokens. Their gateway's
+        # ``refresh`` health-checks the provider account id instead.
+        if channel.provider in PROVIDER_MANAGED:
+            credential = channel.provider_account_id or ""
+        else:
+            credential = channel.refresh_token or ""
+
+        if not credential:
             channel.mark_needs_reconnect("No refresh token on file")
             await self._channel_repo.save(channel)
             return RefreshChannelTokenOutput(
@@ -72,7 +80,7 @@ class RefreshChannelTokenUseCase:
             )
 
         try:
-            tokens = await self._oauth_port.refresh(channel.refresh_token)
+            tokens = await self._oauth_port.refresh(credential)
         except TokenRefreshFailedError as exc:
             channel.mark_needs_reconnect(str(exc.detail))
             await self._channel_repo.save(channel)

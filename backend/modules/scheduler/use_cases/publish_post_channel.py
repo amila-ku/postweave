@@ -64,8 +64,8 @@ class PublishPostChannelUseCase:
         Args:
             post_repo: Read/write port for :class:`Post`.
             post_channel_repo: Read/write port for :class:`PostChannel`.
-            publisher_factory: Resolves a platform string to a publisher.
-            platform_lookup: Resolves a channel id to a platform string.
+            publisher_factory: Resolves ``(platform, provider)`` to a publisher.
+            platform_lookup: Resolves a channel id to its platform + provider.
         """
         self._post_repo = post_repo
         self._post_channel_repo = post_channel_repo
@@ -103,8 +103,8 @@ class PublishPostChannelUseCase:
                 error=None,
             )
 
-        platform = await self._platform_lookup.get_platform(post_channel.channel_id)
-        if platform is None:
+        route = await self._platform_lookup.get_route(post_channel.channel_id)
+        if route is None:
             error = f"channel {post_channel.channel_id} not found"
             post_channel.mark_attempt(error=error)
             await self._post_channel_repo.save(post_channel)
@@ -121,8 +121,11 @@ class PublishPostChannelUseCase:
         post_channel.mark_attempt(error=None)
         await self._post_channel_repo.save(post_channel)
 
+        platform = route.platform
         try:
-            publisher = self._publisher_factory.get(platform)
+            # ADR-016: dispatch on the channel's stored provider, not just the
+            # platform, so direct and provider-managed channels can coexist.
+            publisher = self._publisher_factory.get(platform, provider=route.provider)
             result: PublishResult = await publisher.publish_post_channel(post_channel.id)
         except Exception as exc:  # noqa: BLE001 — funnel all failures into a terminal record
             logger.exception(
@@ -141,6 +144,14 @@ class PublishPostChannelUseCase:
                 retry_after=None,
                 error=str(exc),
             )
+
+        # Persist the provider's post id on every outcome (success, failure,
+        # timeout) so webhook reconciliation can find this row later. The
+        # entity was loaded before the gateway ran, so without this the
+        # ``merge`` in ``save`` would overwrite the id the gateway flushed.
+        provider_post_id = getattr(result, "provider_post_id", None)
+        if provider_post_id:
+            post_channel.provider_post_id = provider_post_id
 
         if result.success and result.platform_post_id:
             post_channel.mark_published(result.platform_post_id, result.platform_url)

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from modules.posts.entities.post import Post, PostStatus
 from modules.posts.entities.post_channel import PostChannel, PostChannelStatus
-from modules.scheduler.use_cases.ports import PublishResult
+from modules.scheduler.use_cases.ports import ChannelRoute, PublishResult
 from modules.scheduler.use_cases.publish_post_channel import (
     PublishPostChannelInput,
     PublishPostChannelUseCase,
@@ -44,6 +44,7 @@ def _wire(
     platform: str | None,
     result: PublishResult | None = None,
     raise_exc: Exception | None = None,
+    provider: str = "direct",
 ) -> tuple[
     PublishPostChannelUseCase,
     AsyncMock,
@@ -64,8 +65,18 @@ def _wire(
         pc_repo.list_by_post.return_value = [post_channel]
         post_repo.get_by_id.return_value = _publishing_post(post_channel.post_id)
     lookup.get_platform.return_value = platform
+    lookup.get_route.return_value = (
+        ChannelRoute(platform=platform, provider=provider) if platform is not None else None
+    )
 
-    factory.get = lambda p: publisher  # sync method on the factory port
+    factory.calls = []
+
+    def _get(p: str, *, provider: str = "direct") -> AsyncMock:
+        """Sync factory method: record the requested route, return the publisher."""
+        factory.calls.append((p, provider))
+        return publisher
+
+    factory.get = _get
     if raise_exc is not None:
         publisher.publish_post_channel.side_effect = raise_exc
     else:
@@ -182,3 +193,40 @@ async def test_publish_already_published_is_idempotent() -> None:
     assert output.status == PostChannelStatus.PUBLISHED
     publisher.publish_post_channel.assert_not_awaited()
     pc_repo.save.assert_not_awaited()
+
+
+async def test_publish_dispatches_on_channel_provider() -> None:
+    """ADR-016: the factory is asked for (platform, stored provider), not platform alone."""
+    pc = _post_channel()
+    use_case, _post_repo, _pc_repo, factory, _lookup, _publisher = _wire(
+        post_channel=pc,
+        platform="instagram",
+        provider="postforme",
+        result=PublishResult(success=True, platform_post_id="ig-1"),
+    )
+
+    await use_case.execute(PublishPostChannelInput(post_channel_id=pc.id))
+
+    assert factory.calls == [("instagram", "postforme")]
+
+
+async def test_publish_persists_provider_post_id_on_timeout() -> None:
+    """A provider post id from a timed-out attempt is kept for webhook reconcile."""
+    pc = _post_channel()
+    use_case, _post_repo, pc_repo, _factory, _lookup, _publisher = _wire(
+        post_channel=pc,
+        platform="tiktok",
+        provider="postforme",
+        result=PublishResult(
+            success=False,
+            error="still processing",
+            retry_after=60,
+            provider_post_id="sp_123",
+        ),
+    )
+
+    out = await use_case.execute(PublishPostChannelInput(post_channel_id=pc.id))
+
+    assert out.success is False
+    saved = pc_repo.save.await_args_list[-1].args[0]
+    assert saved.provider_post_id == "sp_123"

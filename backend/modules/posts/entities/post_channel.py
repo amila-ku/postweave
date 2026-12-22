@@ -32,6 +32,10 @@ class PostChannel:
         status: Lifecycle status of this channel's publish attempt.
         platform_post_id: ID returned by the platform after publish.
         platform_url: Public URL of the published post on the platform.
+        provider_post_id: Unified-provider post id (Post for Me ``sp_...``,
+            ADR-016) recorded as soon as the provider accepts the post, so
+            poll retries and webhooks can reconcile the async publish.
+            ``None`` for direct gateways.
         attempt_count: How many publish attempts have been made.
         last_error: Most recent error message (truncated to fit Text column).
         next_retry_at: UTC-aware time at which a retry is permitted.
@@ -52,6 +56,7 @@ class PostChannel:
     status: PostChannelStatus = PostChannelStatus.PENDING
     platform_post_id: str | None = None
     platform_url: str | None = None
+    provider_post_id: str | None = None
     attempt_count: int = 0
     last_error: str | None = None
     next_retry_at: datetime | None = None

@@ -22,9 +22,11 @@ from ..use_cases.ports import (
 from ..use_cases.publish_post_channel import PublishPostChannelUseCase
 
 
-def get_publisher_factory() -> ChannelPublisherFactoryPort:
-    """Return a :class:`ChannelPublisherFactory` instance (request-scoped is fine)."""
-    return ChannelPublisherFactory()
+def get_publisher_factory(
+    session: AsyncSession = Depends(get_db_session),
+) -> ChannelPublisherFactoryPort:
+    """Return a session-bound :class:`ChannelPublisherFactory` (request-scoped)."""
+    return ChannelPublisherFactory(session=session)
 
 
 def get_channel_platform_lookup(

@@ -63,6 +63,7 @@ Next.js 14 App Router, TypeScript strict (`noUncheckedIndexedAccess: true`), des
 - `infra/otel/collector-config.yaml` — OTLP gRPC/HTTP receivers, debug exporter
 - `infra/load-tests/scheduling-burst.js` — k6 scenario per ADR-014
 - `docs/runbooks/local-development.md` — startup, reset, debugging
+- `docs/runbooks/postforme-rollout.md` — Post for Me setup, first live test and rollout checklist
 
 ---
 
@@ -71,7 +72,7 @@ Next.js 14 App Router, TypeScript strict (`noUncheckedIndexedAccess: true`), des
 1. **Sign up → workspace created** → tokens issued (auth → workspace bridge).
 2. **Connect X / Twitter** → OAuth state issued → user redirected to twitter.com → callback exchanges code → encrypted tokens persisted → Channel row created.
 3. **Compose a post** → user types in `/compose` → SSE stream from Anthropic → 5-step tool dance (`render_platform_picker` → `render_post_composer` → `suggest_time_slots` → `preview_post` → `schedule_post`).
-4. **Schedule executes** → APScheduler tick → acquires leader lock → finds due posts → enqueues ARQ jobs → worker calls `TwitterGateway.publish_post_channel` → marks PUBLISHED with platform URL.
+4. **Schedule executes** → APScheduler tick → acquires leader lock → finds due posts → enqueues ARQ jobs → worker resolves the channel's `(platform, provider)` route → `TwitterGateway` (direct) or `PostForMeGateway` publishes → marks PUBLISHED with platform URL. (Before ADR-016 the scheduler built `TwitterGateway()` without a DB session, so every scheduled publish failed with "requires a session"; the factory is now session-bound.)
 5. **Calendar / queue views** → invalidated after schedule via TanStack Query.
 6. **Token expiry** → daily ARQ cron enqueues refresh tasks → `RefreshChannelTokenUseCase` rotates tokens or marks `NEEDS_RECONNECT`.
 7. **Soft delete + GDPR purge** → daily `handle_gdpr_purge` ARQ job hard-deletes rows past `deletion_scheduled_at`.
@@ -80,12 +81,12 @@ Next.js 14 App Router, TypeScript strict (`noUncheckedIndexedAccess: true`), des
 
 ## What does NOT work (foundation cut-offs)
 
-- **Instagram / Facebook / TikTok publish or OAuth** — every gateway method raises `NotImplementedError`. Wire real impls in Phase 2 following the same pattern as `twitter_gateway.py`. ADR-013 (TikTok scope) is the relevant decision.
+- **Instagram / Facebook / TikTok *direct* integrations** — the `("direct", platform)` gateways are placeholders that raise `NotImplementedError`. These platforms connect and publish through Post for Me instead (ADR-016, section below). Live verification needs a Post for Me account + API key, which this repo cannot supply.
 - **Engagement analytics ingest** — Phase 3.
 - **Team roles + approval workflows** — Phase 4.
 - **Workspace PATCH endpoint** — Settings form disabled with tooltip; add when needed.
 - **Password change** — UI exists, button disabled; add `/auth/password` endpoint + use case.
-- **TikTok app review submission** — ADR-013 calls for initiating this in Phase 1; that's a real-world operational task outside the code.
+- **TikTok app review submission** — not blocking any more: TikTok goes through Post for Me (ADR-016). Still needed before a direct TikTok gateway ships.
 - **PgBouncer / Redis Sentinel** — Phase 6 per ADR-010/011.
 
 ---
@@ -172,11 +173,57 @@ postweave/
 ├── docs/
 │   ├── HANDOFF.md                  (this file)
 │   ├── adr/                        (16 ADRs, kept from original)
-│   └── runbooks/local-development.md
+│   └── runbooks/
+│       ├── local-development.md
+│       └── postforme-rollout.md
 └── infra/
     ├── otel/collector-config.yaml
     └── load-tests/scheduling-burst.js
 ```
+
+---
+
+## Post for Me integration (ADR-016) — Instagram / Facebook / TikTok
+
+IG/FB/TikTok connect and publish through [Post for Me](https://www.postforme.dev)
+(Quickstart: Post for Me's own approved platform apps, so no Meta review or
+TikTok audit on our side). X/Twitter stays on the direct gateway.
+API spec: `docs/vendor/postforme-openapi.yaml`.
+
+- **Routing:** gateways are registered by `(provider, platform)` in
+  `channels/shared/interface_adapters/factory.py`. `CHANNEL_PROVIDER_ROUTING`
+  picks the provider for *new* connections; existing channels use
+  `channels.provider`. Going direct later = implement the direct gateway and
+  flip routing (see ADR-016 "Moving a platform to a direct integration").
+- **Code:** `backend/modules/channels/postforme/` (client, gateway, webhook
+  translator); `use_cases/sync_provider_channels.py`;
+  `use_cases/reconcile_provider_event.py` (provider-neutral webhook state
+  changes); frontend `app/(app)/channels/[platform]/return/page.tsx`.
+- **Connect:** `POST /channels/{platform}/connect` → Post for Me auth URL
+  (account tagged `external_id = postweave-ws:<workspace_id>`) → Post for Me
+  redirects to `/channels/postforme/return` → `POST /channels/{platform}/sync`.
+- **Publish:** scheduler → `PostForMeGateway` creates an immediate post
+  (`external_id = post_channel_id` for idempotency) → polls
+  `/v1/social-post-results` → webhook reconciles timeouts.
+- **Webhook:** `POST /api/v1/channels/postforme/webhook`, header
+  `Post-For-Me-Webhook-Secret`; 503 when `POSTFORME_WEBHOOK_SECRET` is unset.
+
+**Manual live smoke (needs your Post for Me account):**
+
+1. Create a Post for Me project (Quickstart) and an API key →
+   `POSTFORME_API_KEY` in `.env`.
+2. In the Post for Me dashboard set the project redirect URL to
+   `http://localhost:3000/channels/postforme/return` (prod: your frontend origin).
+3. Create the webhook (dashboard, or `POST /v1/webhooks`) with URL
+   `https://<api-host>/api/v1/channels/postforme/webhook` and events
+   `social.post.result.created`, `social.account.updated`; put the returned
+   `secret` in `POSTFORME_WEBHOOK_SECRET`. Locally the API must be publicly
+   reachable (tunnel) to receive events; polling still works without it.
+4. `alembic upgrade head`, start API + worker + frontend, connect Instagram
+   from the Channels page, schedule a post with a public HTTPS image
+   (`R2_PUBLIC_CDN_URL` must be set), and watch it reach PUBLISHED. Repeat for
+   Facebook and TikTok. Per-platform options go in
+   `post.content[<platform>]["postforme"]` (e.g. TikTok `privacy_status`).
 
 ---
 
@@ -191,8 +238,8 @@ postweave/
 
 ## Immediate next steps for Phase 2
 
-1. Implement `InstagramGateway`, `FacebookGateway`, `TikTokGateway` following `TwitterGateway` pattern. Each replaces the corresponding stub.
-2. Wire `ChannelPublisherFactory` to dispatch to all 4 platforms.
-3. Initiate **TikTok app review** (ADR-013 — 2-4 week clock).
+1. IG/FB/TikTok ship via Post for Me (ADR-016). When a platform's own app approval lands, implement its `("direct", platform)` gateway following `TwitterGateway` and flip `CHANNEL_PROVIDER_ROUTING` for it.
+2. ~~Wire `ChannelPublisherFactory` to dispatch to all 4 platforms~~ — done: it delegates to the channels dispatcher by `(platform, provider)`.
+3. Initiate **TikTok app review** (ADR-013) only when a direct TikTok gateway is planned.
 4. Add the `RateLimitService` metric `platform.rate_limit.low_remaining` alerts in Grafana.
 5. Run k6 scenarios (`infra/load-tests/scheduling-burst.js`) against staging.
