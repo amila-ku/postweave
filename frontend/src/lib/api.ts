@@ -1,11 +1,14 @@
 import ky, { type KyInstance } from 'ky';
 
+import { refreshAccessToken } from './auth-tokens';
+
 /**
  * Shared ky HTTP client used by every TanStack Query hook.
  *
  * - Reads base URL from NEXT_PUBLIC_API_URL.
  * - Attaches the bearer token from the NextAuth session if available.
  * - Surfaces RFC 9457 ProblemDetail bodies as typed errors.
+ * - On a 401, refreshes the access token once and retries the request.
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -56,11 +59,38 @@ export function setTokenAccessor(fn: () => Promise<string | null>): void {
   _tokenAccessor = fn;
 }
 
+// Endpoints where a 401 means "bad credentials", not "access token expired".
+const NO_REFRESH_PATHS = ['/auth/login', '/auth/signup', '/auth/refresh'];
+
+function bearerToken(request: Request): string | null {
+  const header = request.headers.get('Authorization');
+  return header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : null;
+}
+
 export const api: KyInstance = ky.create({
   prefixUrl: `${API_URL}/api/v1`,
   timeout: 30_000,
   hooks: {
     afterResponse: [
+      // Must run first: the retried response then flows through the hooks below.
+      async (request, _opts, response) => {
+        if (response.status !== 401) return response;
+        const path = new URL(request.url).pathname;
+        if (NO_REFRESH_PATHS.some((p) => path.endsWith(p))) return response;
+        const usedToken = bearerToken(request);
+        if (!usedToken) return response; // anonymous call: nothing to refresh
+
+        const fresh = await refreshAccessToken(usedToken);
+        if (!fresh) return response;
+
+        // Retry once with plain ky (no hooks), so a second 401 can't loop.
+        request.headers.set('Authorization', `Bearer ${fresh}`);
+        return ky(request, {
+          retry: 0,
+          throwHttpErrors: false,
+          timeout: 30_000,
+        });
+      },
       async (_req, _opts, response) => {
         const ct = response.headers.get('content-type') ?? '';
         if (!response.ok || !ct.includes('application/json')) return response;

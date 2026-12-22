@@ -3,6 +3,7 @@
 import { useState } from 'react';
 
 import { setTokenAccessor } from '@/lib/api';
+import { getAccessToken } from '@/lib/auth-tokens';
 
 /**
  * Wires the ky client's token accessor to the local access token store.
@@ -20,10 +21,7 @@ import { setTokenAccessor } from '@/lib/api';
  */
 export function TokenBootstrap(): null {
   useState(() => {
-    setTokenAccessor(async () => {
-      if (typeof window === 'undefined') return null;
-      return window.localStorage.getItem('postweave:access_token');
-    });
+    setTokenAccessor(async () => getAccessToken());
     return null;
   });
 

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 
 import { parseSseChunk } from '@/lib/agui-renderer';
+import { getAccessToken, refreshAccessToken } from '@/lib/auth-tokens';
 import { composeUid, useComposeStore } from '@/stores/compose-store';
 import type { AgUiEvent, ChatMessage } from '@/types/a2ui';
 
@@ -19,13 +20,7 @@ import type { AgUiEvent, ChatMessage } from '@/types/a2ui';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 const STREAM_PATH = '/api/v1/compose/stream';
-const ACCESS_TOKEN_KEY = 'postweave:access_token';
 const BACKOFF_MS = [100, 200, 400] as const;
-
-function readAccessToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return window.localStorage.getItem(ACCESS_TOKEN_KEY);
-}
 
 export interface UseComposeStream {
   send: (message: string) => Promise<void>;
@@ -122,10 +117,8 @@ export function useComposeStream(): UseComposeStream {
    */
   const openStream = useCallback(
     async (turn: PendingTurn, signal: AbortSignal): Promise<boolean> => {
-      const token = readAccessToken();
-      let response: Response;
-      try {
-        response = await fetch(`${API_URL}${STREAM_PATH}`, {
+      const send = (token: string | null): Promise<Response> =>
+        fetch(`${API_URL}${STREAM_PATH}`, {
           method: 'POST',
           signal,
           headers: {
@@ -139,6 +132,15 @@ export function useComposeStream(): UseComposeStream {
             session_state: {},
           }),
         });
+      let response: Response;
+      try {
+        const token = getAccessToken();
+        response = await send(token);
+        if (response.status === 401 && token) {
+          // Access token expired: refresh once and resend.
+          const fresh = await refreshAccessToken(token);
+          if (fresh) response = await send(fresh);
+        }
       } catch (err) {
         if ((err as { name?: string }).name === 'AbortError') return true;
         console.warn('[compose-stream] fetch failed', err);

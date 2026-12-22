@@ -3,6 +3,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/lib/api';
+import { clearTokens, getRefreshToken, storeTokens } from '@/lib/auth-tokens';
+
+export { clearTokens, storeTokens };
 
 /**
  * Auth-related TanStack Query hooks.
@@ -43,23 +46,6 @@ export interface AuthResponse {
   tokens: AuthTokens;
 }
 
-const ACCESS_TOKEN_KEY = 'postweave:access_token';
-const REFRESH_TOKEN_KEY = 'postweave:refresh_token';
-
-export function storeTokens(tokens: AuthTokens): void {
-  if (typeof window === 'undefined') return;
-  window.localStorage.setItem(ACCESS_TOKEN_KEY, tokens.access_token);
-  if (tokens.refresh_token) {
-    window.localStorage.setItem(REFRESH_TOKEN_KEY, tokens.refresh_token);
-  }
-}
-
-export function clearTokens(): void {
-  if (typeof window === 'undefined') return;
-  window.localStorage.removeItem(ACCESS_TOKEN_KEY);
-  window.localStorage.removeItem(REFRESH_TOKEN_KEY);
-}
-
 export function useCurrentUser() {
   return useQuery<CurrentUser>({
     queryKey: ['auth', 'me'],
@@ -72,8 +58,7 @@ export function useCurrentUser() {
 export function useLogin() {
   const queryClient = useQueryClient();
   return useMutation<AuthResponse, Error, LoginInput>({
-    mutationFn: async (input) =>
-      api.post('auth/login', { json: input }).json<AuthResponse>(),
+    mutationFn: async (input) => api.post('auth/login', { json: input }).json<AuthResponse>(),
     onSuccess: (data) => {
       storeTokens(data.tokens);
       queryClient.setQueryData(['auth', 'me'], data.user);
@@ -84,8 +69,7 @@ export function useLogin() {
 export function useSignup() {
   const queryClient = useQueryClient();
   return useMutation<AuthResponse, Error, SignupInput>({
-    mutationFn: async (input) =>
-      api.post('auth/signup', { json: input }).json<AuthResponse>(),
+    mutationFn: async (input) => api.post('auth/signup', { json: input }).json<AuthResponse>(),
     onSuccess: (data) => {
       storeTokens(data.tokens);
       queryClient.setQueryData(['auth', 'me'], data.user);
@@ -97,8 +81,13 @@ export function useLogout() {
   const queryClient = useQueryClient();
   return useMutation<void, Error, void>({
     mutationFn: async () => {
+      const refreshToken = getRefreshToken();
+      if (!refreshToken) return;
       try {
-        await api.post('auth/logout').json();
+        // Revokes the refresh token server-side (returns 204, no body).
+        await api.post('auth/logout', {
+          json: { refresh_token: refreshToken },
+        });
       } catch {
         // Swallow — local logout still proceeds.
       }
