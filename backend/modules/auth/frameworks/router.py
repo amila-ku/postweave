@@ -7,6 +7,7 @@ presenter's response wrapped in the shared ``{data, meta}`` envelope.
 from __future__ import annotations
 
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, EmailStr, Field
@@ -56,12 +57,20 @@ class LoginRequest(BaseModel):
 
     email: EmailStr
     password: str = Field(min_length=1, max_length=200)
+    workspace_id: UUID | None = Field(
+        default=None,
+        description="Scope the token to this workspace. Defaults to the user's oldest workspace.",
+    )
 
 
 class RefreshRequest(BaseModel):
     """Body for ``POST /auth/refresh``."""
 
     refresh_token: str = Field(min_length=1, max_length=1024)
+    workspace_id: UUID | None = Field(
+        default=None,
+        description="Switch to this workspace. Defaults to the user's oldest workspace.",
+    )
 
 
 class LogoutRequest(BaseModel):
@@ -94,9 +103,11 @@ async def login(
     body: LoginRequest,
     use_case: Annotated[LoginUseCase, Depends(get_login_use_case)],
 ) -> dict:
-    """Authenticate the caller and return a fresh token pair."""
+    """Authenticate the caller and return a workspace-scoped token pair."""
     controller = LoginController(use_case)
-    output = await controller.handle(email=body.email, password=body.password)
+    output = await controller.handle(
+        email=body.email, password=body.password, workspace_id=body.workspace_id
+    )
     return envelope(AuthPresenter.login(output).model_dump(mode="json"))
 
 
@@ -107,7 +118,9 @@ async def refresh_tokens(
 ) -> dict:
     """Rotate the supplied refresh token, returning a brand-new pair."""
     controller = RefreshTokensController(use_case)
-    output = await controller.handle(refresh_token=body.refresh_token)
+    output = await controller.handle(
+        refresh_token=body.refresh_token, workspace_id=body.workspace_id
+    )
     return envelope(AuthPresenter.refresh(output).model_dump(mode="json"))
 
 

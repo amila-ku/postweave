@@ -21,7 +21,10 @@ from ..interface_adapters.repositories import (
     SQLAlchemyRefreshTokenRepository,
     SQLAlchemyUserRepository,
 )
-from ..interface_adapters.workspace_bridge import WorkspaceCreationBridge
+from ..interface_adapters.workspace_bridge import (
+    WorkspaceAccessBridge,
+    WorkspaceCreationBridge,
+)
 from ..use_cases.get_me import GetMeUseCase
 from ..use_cases.login import LoginUseCase
 from ..use_cases.logout import LogoutUseCase
@@ -29,6 +32,7 @@ from ..use_cases.ports import (
     PasswordHasherPort,
     RefreshTokenRepository,
     UserRepository,
+    WorkspaceAccessPort,
     WorkspaceCreationPort,
 )
 from ..use_cases.refresh_tokens import RefreshTokensUseCase
@@ -68,6 +72,13 @@ def get_workspace_creation_port(
     return WorkspaceCreationBridge(create_workspace)
 
 
+def get_workspace_access_port(
+    member_repo: WorkspaceMemberRepository = Depends(get_workspace_member_repository),
+) -> WorkspaceAccessPort:
+    """Return the bridge login/refresh/me use to check workspace membership."""
+    return WorkspaceAccessBridge(member_repo)
+
+
 # ---- Use case providers -----------------------------------------------------
 
 
@@ -90,21 +101,28 @@ def get_login_use_case(
     user_repo: UserRepository = Depends(get_user_repository),
     refresh_token_repo: RefreshTokenRepository = Depends(get_refresh_token_repository),
     password_hasher: PasswordHasherPort = Depends(get_password_hasher),
+    workspace_access: WorkspaceAccessPort = Depends(get_workspace_access_port),
 ) -> LoginUseCase:
     """Return a configured :class:`LoginUseCase`."""
     return LoginUseCase(
         user_repo=user_repo,
         refresh_token_repo=refresh_token_repo,
         password_hasher=password_hasher,
+        workspace_access=workspace_access,
     )
 
 
 def get_refresh_tokens_use_case(
     refresh_token_repo: RefreshTokenRepository = Depends(get_refresh_token_repository),
     user_repo: UserRepository = Depends(get_user_repository),
+    workspace_access: WorkspaceAccessPort = Depends(get_workspace_access_port),
 ) -> RefreshTokensUseCase:
     """Return a configured :class:`RefreshTokensUseCase`."""
-    return RefreshTokensUseCase(refresh_token_repo=refresh_token_repo, user_repo=user_repo)
+    return RefreshTokensUseCase(
+        refresh_token_repo=refresh_token_repo,
+        user_repo=user_repo,
+        workspace_access=workspace_access,
+    )
 
 
 def get_logout_use_case(
@@ -116,6 +134,7 @@ def get_logout_use_case(
 
 def get_get_me_use_case(
     user_repo: UserRepository = Depends(get_user_repository),
+    workspace_access: WorkspaceAccessPort = Depends(get_workspace_access_port),
 ) -> GetMeUseCase:
     """Return a configured :class:`GetMeUseCase`."""
-    return GetMeUseCase(user_repo=user_repo)
+    return GetMeUseCase(user_repo=user_repo, workspace_access=workspace_access)

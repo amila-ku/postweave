@@ -59,5 +59,9 @@ class WorkspaceMemberRepository(ABC):
         """Return the membership row for (workspace, user) or ``None``."""
 
     @abstractmethod
+    async def list_active_by_user(self, user_id: UUID) -> list[WorkspaceMember]:
+        """Return the user's memberships in non-deleted workspaces, oldest first."""
+
+    @abstractmethod
     async def delete_for_workspace(self, workspace_id: UUID) -> None:
         """Remove all memberships for the workspace (used by hard purge)."""

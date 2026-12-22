@@ -18,6 +18,7 @@ from modules.auth.use_cases._token_service import hash_refresh_token
 from modules.auth.use_cases.ports import (
     RefreshTokenRepository,
     UserRepository,
+    WorkspaceAccessPort,
 )
 from modules.auth.use_cases.refresh_tokens import (
     RefreshTokensInput,
@@ -64,7 +65,11 @@ async def test_refresh_happy_path_rotates_token() -> None:
         "modules.auth.use_cases._token_service.create_token",
         return_value="fake.jwt",
     ):
-        use_case = RefreshTokensUseCase(refresh_token_repo=refresh_repo, user_repo=user_repo)
+        use_case = RefreshTokensUseCase(
+            refresh_token_repo=refresh_repo,
+            user_repo=user_repo,
+            workspace_access=AsyncMock(spec=WorkspaceAccessPort),
+        )
         output = await use_case.execute(RefreshTokensInput(refresh_token=raw))
 
     assert output.user_id == user.id
@@ -80,7 +85,11 @@ async def test_refresh_rejects_unknown_token() -> None:
     refresh_repo.find_by_hash.return_value = None
     user_repo = AsyncMock(spec=UserRepository)
 
-    use_case = RefreshTokensUseCase(refresh_token_repo=refresh_repo, user_repo=user_repo)
+    use_case = RefreshTokensUseCase(
+        refresh_token_repo=refresh_repo,
+        user_repo=user_repo,
+        workspace_access=AsyncMock(spec=WorkspaceAccessPort),
+    )
 
     with pytest.raises(RefreshTokenRevokedError):
         await use_case.execute(RefreshTokensInput(refresh_token="who-am-i"))
@@ -107,7 +116,11 @@ async def test_refresh_rejects_expired_token() -> None:
     user_repo = AsyncMock(spec=UserRepository)
     user_repo.get_by_id.return_value = user
 
-    use_case = RefreshTokensUseCase(refresh_token_repo=refresh_repo, user_repo=user_repo)
+    use_case = RefreshTokensUseCase(
+        refresh_token_repo=refresh_repo,
+        user_repo=user_repo,
+        workspace_access=AsyncMock(spec=WorkspaceAccessPort),
+    )
 
     with pytest.raises(RefreshTokenExpiredError):
         await use_case.execute(RefreshTokensInput(refresh_token=raw))

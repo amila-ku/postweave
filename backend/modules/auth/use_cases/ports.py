@@ -110,6 +110,23 @@ class WorkspaceCreationPort(ABC):
         """Create the user's initial workspace and return its identity."""
 
 
+class WorkspaceAccessPort(ABC):
+    """Output port for the workspace memberships login/refresh need.
+
+    Implemented by ``interface_adapters/workspace_bridge.py`` on top of the
+    workspaces module, so Layer 2 never imports across modules. Only
+    memberships in non-deleted workspaces count.
+    """
+
+    @abstractmethod
+    async def default_workspace_id(self, user_id: UUID) -> UUID | None:
+        """Return the user's default (oldest) workspace, or ``None`` if they have none."""
+
+    @abstractmethod
+    async def is_member(self, user_id: UUID, workspace_id: UUID) -> bool:
+        """Return ``True`` if the user belongs to the (non-deleted) workspace."""
+
+
 # ---- Token DTOs (shared between use cases) ----------------------------------
 
 

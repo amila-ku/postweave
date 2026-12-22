@@ -16,8 +16,9 @@ from core.config import settings
 from core.security import create_token
 from shared.ids import new_id
 
+from ..entities.exceptions import WorkspaceAccessDeniedError
 from ..entities.refresh_token import RefreshToken
-from .ports import IssuedTokens, RefreshTokenRepository
+from .ports import IssuedTokens, RefreshTokenRepository, WorkspaceAccessPort
 
 
 def hash_refresh_token(raw_token: str) -> str:
@@ -28,6 +29,27 @@ def hash_refresh_token(raw_token: str) -> str:
 def generate_refresh_token() -> str:
     """Return a cryptographically strong opaque refresh-token string."""
     return secrets.token_urlsafe(48)
+
+
+async def resolve_workspace(
+    *,
+    user_id: UUID,
+    requested: UUID | None,
+    workspace_access: WorkspaceAccessPort,
+) -> UUID | None:
+    """Pick the workspace to sign into the access token.
+
+    An explicitly requested workspace must be one the user belongs to;
+    otherwise the user's default workspace is used (``None`` if they have none).
+
+    Raises:
+        WorkspaceAccessDeniedError: the requested workspace isn't one of the user's.
+    """
+    if requested is not None:
+        if not await workspace_access.is_member(user_id, requested):
+            raise WorkspaceAccessDeniedError("You don't have access to that workspace")
+        return requested
+    return await workspace_access.default_workspace_id(user_id)
 
 
 async def issue_token_pair(

@@ -17,8 +17,13 @@ from ..entities.exceptions import (
     RefreshTokenRevokedError,
     UserNotFoundError,
 )
-from ._token_service import hash_refresh_token, issue_token_pair
-from .ports import IssuedTokens, RefreshTokenRepository, UserRepository
+from ._token_service import hash_refresh_token, issue_token_pair, resolve_workspace
+from .ports import (
+    IssuedTokens,
+    RefreshTokenRepository,
+    UserRepository,
+    WorkspaceAccessPort,
+)
 
 
 @dataclass
@@ -35,6 +40,7 @@ class RefreshTokensOutput:
 
     user_id: UUID
     tokens: IssuedTokens
+    workspace_id: UUID | None
 
 
 class RefreshTokensUseCase:
@@ -44,10 +50,12 @@ class RefreshTokensUseCase:
         self,
         refresh_token_repo: RefreshTokenRepository,
         user_repo: UserRepository,
+        workspace_access: WorkspaceAccessPort,
     ) -> None:
         """Wire the use case with its output ports."""
         self._refresh_token_repo = refresh_token_repo
         self._user_repo = user_repo
+        self._workspace_access = workspace_access
 
     async def execute(self, input_dto: RefreshTokensInput) -> RefreshTokensOutput:
         """Run the refresh-rotation flow.
@@ -57,6 +65,9 @@ class RefreshTokensUseCase:
                 belongs to a user that no longer exists.
             RefreshTokenExpiredError: token is past its expiry timestamp.
             UserNotFoundError: token row exists but its user does not.
+            WorkspaceAccessDeniedError: the requested workspace isn't one of
+                the user's. Checked before rotating, so the presented refresh
+                token stays valid.
         """
         token_hash = hash_refresh_token(input_dto.refresh_token)
         record = await self._refresh_token_repo.find_by_hash(token_hash)
@@ -73,6 +84,12 @@ class RefreshTokensUseCase:
             await self._refresh_token_repo.revoke_all_for_user(record.user_id)
             raise UserNotFoundError("User no longer exists")
 
+        workspace_id = await resolve_workspace(
+            user_id=user.id,
+            requested=input_dto.workspace_id,
+            workspace_access=self._workspace_access,
+        )
+
         # Rotate: revoke first so re-use of the old token still fails even if
         # the issue path errors before commit (defence-in-depth — outer
         # transaction will roll back the revoke alongside the new row).
@@ -80,8 +97,8 @@ class RefreshTokensUseCase:
 
         tokens = await issue_token_pair(
             user_id=user.id,
-            workspace_id=input_dto.workspace_id,
+            workspace_id=workspace_id,
             refresh_token_repo=self._refresh_token_repo,
             email=user.email,
         )
-        return RefreshTokensOutput(user_id=user.id, tokens=tokens)
+        return RefreshTokensOutput(user_id=user.id, tokens=tokens, workspace_id=workspace_id)
