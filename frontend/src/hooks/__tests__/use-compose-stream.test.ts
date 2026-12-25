@@ -92,3 +92,54 @@ describe('useComposeStream sessions', () => {
     expect(useComposeStore.getState().isStreaming).toBe(false);
   });
 });
+
+/** A 200 stream that sends `events`, then drops the connection on the next read. */
+const droppedStream = (events: AgUiEvent[]): Response => {
+  const encoder = new TextEncoder();
+  let sent = false;
+  return new Response(
+    new ReadableStream({
+      pull(controller) {
+        if (sent) {
+          controller.error(new TypeError('network connection lost'));
+          return;
+        }
+        sent = true;
+        controller.enqueue(
+          encoder.encode(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('')),
+        );
+      },
+    }),
+    { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+  );
+};
+
+describe('useComposeStream retries', () => {
+  it('resends a turn whose request never reached the server', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(sse(turn('srv-3')));
+    const { result } = renderHook(() => useComposeStream());
+
+    await act(() => result.current.send('hello'));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sentSessionIds()).toEqual([null, null]);
+    expect(useComposeStore.getState().sessionId).toBe('srv-3');
+    expect(useComposeStore.getState().error).toBeNull();
+  });
+
+  it('does not resend once the server has started the turn', async () => {
+    fetchMock.mockResolvedValueOnce(
+      droppedStream([{ type: 'RUN_STARTED', run_id: 'r1', session_id: 'srv-4' }]),
+    );
+    const { result } = renderHook(() => useComposeStream());
+
+    await act(() => result.current.send('schedule it'));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(useComposeStore.getState().sessionId).toBe('srv-4');
+    expect(useComposeStore.getState().error).toMatch('Connection lost');
+    expect(useComposeStore.getState().isStreaming).toBe(false);
+  });
+});

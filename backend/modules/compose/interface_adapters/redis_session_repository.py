@@ -8,9 +8,10 @@ the backend is the source of truth for refresh-safe conversation history.
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable
 from datetime import datetime
-from typing import Any
-from uuid import UUID
+from typing import Any, cast
+from uuid import UUID, uuid4
 
 from redis.asyncio import Redis
 
@@ -26,6 +27,12 @@ from ..use_cases.ports import ComposeSessionRepositoryPort
 logger = get_logger(__name__)
 
 _KEY_PREFIX = "compose:session:"
+_TURN_KEY_PREFIX = "compose:turn:"
+# Delete the claim only if it is still ours (it may have expired and been
+# taken by another turn).
+_RELEASE_SCRIPT = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
+)
 _DEFAULT_TTL_SECONDS = 24 * 60 * 60  # 24h — ADR-015 / CLAUDE.md §16.6.
 
 
@@ -117,3 +124,17 @@ class RedisComposeSessionRepository(ComposeSessionRepositoryPort):
     async def delete(self, session_id: str) -> None:
         """Remove the session immediately (idempotent)."""
         await self._redis.delete(_key(session_id))
+
+    async def acquire_turn(self, session_id: str, *, ttl_seconds: int) -> str | None:
+        """Claim the session for one turn (``SET NX EX``)."""
+        token = str(uuid4())
+        claimed = await self._redis.set(
+            f"{_TURN_KEY_PREFIX}{session_id}", token, nx=True, ex=ttl_seconds
+        )
+        return token if claimed else None
+
+    async def release_turn(self, session_id: str, token: str) -> None:
+        """Release the claim if it is still held by ``token``."""
+        # redis-py types eval() as sync-or-async; on the asyncio client it is awaitable.
+        release = self._redis.eval(_RELEASE_SCRIPT, 1, f"{_TURN_KEY_PREFIX}{session_id}", token)
+        await cast(Awaitable[Any], release)

@@ -52,6 +52,9 @@ from .ports import (
 
 logger = get_logger(__name__)
 
+# How long one turn may hold its session; a crashed turn frees it after this.
+_TURN_CLAIM_TTL_SECONDS = 300
+
 
 @dataclass
 class RunComposeTurnInput:
@@ -103,6 +106,33 @@ class RunComposeTurnUseCase:
                 "Compose session not found", detail=exc.detail, code=emit.SESSION_NOT_FOUND
             )
             return
+        if not input_dto.session_id:
+            # Persist a new session before its id is sent to the client, so
+            # a follow-up request with that id always finds it.
+            await self._repo.save(session)
+
+        # One turn at a time per session: a retry or a second tab must not
+        # run alongside a turn that is still in progress.
+        token = await self._repo.acquire_turn(session.id, ttl_seconds=_TURN_CLAIM_TTL_SECONDS)
+        if token is None:
+            yield emit.build_run_error(
+                "Still working on your previous message",
+                detail="Wait for the current reply to finish, then try again.",
+                code=emit.TURN_IN_PROGRESS,
+            )
+            return
+        try:
+            async for event in self._run_turn(session, input_dto, run_id):
+                yield event
+        finally:
+            await self._repo.release_turn(session.id, token)
+
+    async def _run_turn(
+        self, session: ComposeSession, input_dto: RunComposeTurnInput, run_id: str
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Run the turn on a session this request has claimed."""
+        from ..interface_adapters import agui_emitter as emit
+
         session.status = SessionStatus.STREAMING
         self._append_user_message(session, input_dto.message)
 

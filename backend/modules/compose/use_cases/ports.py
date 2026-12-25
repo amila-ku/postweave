@@ -158,6 +158,18 @@ class ComposeSessionRepositoryPort(ABC):
     async def delete(self, session_id: str) -> None:
         """Remove the session immediately (idempotent)."""
 
+    @abstractmethod
+    async def acquire_turn(self, session_id: str, *, ttl_seconds: int) -> str | None:
+        """Claim the session for one turn; return a release token, or None if busy.
+
+        The claim expires after ``ttl_seconds`` so a crashed turn can't
+        block the session forever.
+        """
+
+    @abstractmethod
+    async def release_turn(self, session_id: str, token: str) -> None:
+        """Release a claim taken with :meth:`acquire_turn` (no-op if expired)."""
+
 
 class ToolPort(ABC):
     """A single compose-time tool the LLM can invoke.

@@ -19,6 +19,7 @@ from modules.compose.entities.compose_session import (
 )
 from modules.compose.use_cases.ports import (
     ComposeSessionRepositoryPort,
+    LLMErrorEvent,
     LLMEvent,
     LLMPort,
     MessageEnd,
@@ -58,6 +59,21 @@ class FakeRepo(ComposeSessionRepositoryPort):
 
     async def delete(self, session_id: str) -> None:
         self.store.pop(session_id, None)
+
+    # Turn claims: session_id -> token. ``busy`` pre-claims sessions.
+    claims: dict[str, str]
+
+    async def acquire_turn(self, session_id: str, *, ttl_seconds: int) -> str | None:
+        claims = self.__dict__.setdefault("claims", {})
+        if session_id in claims:
+            return None
+        claims[session_id] = f"tok-{session_id}"
+        return claims[session_id]
+
+    async def release_turn(self, session_id: str, token: str) -> None:
+        claims = self.__dict__.setdefault("claims", {})
+        if claims.get(session_id) == token:
+            del claims[session_id]
 
 
 class FakeTool(ToolPort):
@@ -432,3 +448,79 @@ async def test_tool_execute_failure_yields_run_error(fake_user_id, fake_workspac
     types = [e["type"] for e in events]
     assert "RUN_ERROR" in types
     assert "RUN_FINISHED" not in types
+
+
+@pytest.mark.asyncio
+async def test_new_session_is_saved_before_its_id_is_sent(fake_user_id, fake_workspace_id) -> None:
+    """By the time RUN_STARTED reaches the client, the session exists in the repo."""
+    repo = FakeRepo()
+    uc = RunComposeTurnUseCase(llm=_end_turn_llm(), repo=repo, tools=[], system_prompt="S")
+    gen = uc.execute(
+        RunComposeTurnInput(
+            user_id=fake_user_id, workspace_id=fake_workspace_id, session_id=None, message="hi"
+        )
+    )
+
+    first = await gen.__anext__()
+    assert first["type"] == "RUN_STARTED"
+    assert first["session_id"] in repo.store
+    await gen.aclose()
+
+
+@pytest.mark.asyncio
+async def test_busy_session_rejects_a_second_turn(fake_user_id, fake_workspace_id) -> None:
+    """While a turn holds the session, another turn gets turn_in_progress and changes nothing."""
+    session = ComposeSession(id="sess-busy", user_id=fake_user_id, workspace_id=fake_workspace_id)
+    repo = FakeRepo()
+    repo.store[session.id] = session
+    assert await repo.acquire_turn(session.id, ttl_seconds=60) is not None  # turn in flight
+    llm = _end_turn_llm()
+    uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[], system_prompt="S")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=session.id,
+            message="again",
+        ),
+    )
+
+    assert [e["type"] for e in events] == ["RUN_ERROR"]
+    assert events[0]["code"] == "turn_in_progress"
+    assert llm.stream_turn_calls == 0
+    assert session.messages == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_turn_claim_is_released_after_the_turn(
+    fails: bool, fake_user_id, fake_workspace_id
+) -> None:
+    """The claim is released whether the turn finishes or fails."""
+    first_turn = (
+        [LLMErrorEvent(message="LLM API error", detail="boom")]
+        if fails
+        else [
+            TextDelta(text="ok", message_id="m"),
+            MessageEnd(message_id="m", stop_reason="end_turn"),
+        ]
+    )
+    repo = FakeRepo()
+    uc = RunComposeTurnUseCase(
+        llm=ScriptedLLM(first_turn=first_turn, second_turn=[]),
+        repo=repo,
+        tools=[],
+        system_prompt="S",
+    )
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id, workspace_id=fake_workspace_id, session_id=None, message="hi"
+        ),
+    )
+
+    assert events[-1]["type"] == ("RUN_ERROR" if fails else "RUN_FINISHED")
+    assert repo.claims == {}

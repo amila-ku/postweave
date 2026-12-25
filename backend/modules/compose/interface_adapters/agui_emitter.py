@@ -32,6 +32,7 @@ def build_run_finished(run_id: str, *, session_id: str | None = None) -> dict[st
 
 
 SESSION_NOT_FOUND = "session_not_found"
+TURN_IN_PROGRESS = "turn_in_progress"
 
 
 def build_run_error(

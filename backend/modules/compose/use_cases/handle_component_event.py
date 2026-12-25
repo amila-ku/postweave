@@ -26,6 +26,7 @@ class HandleComponentEventInput:
     """Input DTO — mirrors the frontend `ComponentEventPayload` (a2ui.ts)."""
 
     user_id: UUID
+    workspace_id: UUID | None
     session_id: str
     component_id: str
     event: str
@@ -63,8 +64,9 @@ class HandleComponentEventUseCase:
         if session is None:
             raise SessionNotFoundError(f"Compose session '{input_dto.session_id}' not found.")
 
-        if session.user_id != input_dto.user_id:
-            # Authorization is enforced at the controller layer; defence in depth.
+        if session.user_id != input_dto.user_id or session.workspace_id != input_dto.workspace_id:
+            # Someone else's session, or this user's session in another
+            # workspace: indistinguishable from a missing one.
             raise SessionNotFoundError(f"Compose session '{input_dto.session_id}' not found.")
 
         current = session.mounted_components.get(input_dto.component_id)

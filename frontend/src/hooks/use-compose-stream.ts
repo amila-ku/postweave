@@ -16,6 +16,10 @@ import type { AgUiEvent, ChatMessage } from '@/types/a2ui';
  *
  * Reconnect strategy:
  *   100ms → 200ms → 400ms → bail with RUN_ERROR + re-enable input.
+ *   Only requests that never reached the server are resent (the fetch failed,
+ *   or a non-2xx response). Once a 200 stream has started the server is
+ *   working on the turn, so a dropped stream is reported, not resent: a resend
+ *   could run the turn twice (e.g. schedule a post twice).
  *
  * Sessions: each request sends the store's current `sessionId` (null for a
  * new conversation) and adopts the id the server returns on `RUN_STARTED`.
@@ -39,7 +43,7 @@ interface PendingTurn {
 }
 
 /** Outcome of one stream attempt. */
-type StreamResult = 'done' | 'failed' | 'session-not-found';
+type StreamResult = 'done' | 'failed' | 'interrupted' | 'session-not-found';
 
 const SESSION_NOT_FOUND = 'session_not_found';
 
@@ -123,9 +127,10 @@ export function useComposeStream(): UseComposeStream {
 
   /**
    * Open one stream attempt. Returns 'done' on graceful completion
-   * (RUN_FINISHED or stream end), 'failed' on a network/IO failure that
-   * should trigger backoff, and 'session-not-found' when the server no
-   * longer has the session we sent (that error is not shown to the user).
+   * (RUN_FINISHED or stream end), 'failed' when the request never reached
+   * the server (safe to resend), 'interrupted' when the stream dropped after
+   * the server started the turn (not safe to resend), and 'session-not-found'
+   * when the server no longer has the session we sent (not shown to the user).
    */
   const openStream = useCallback(
     async (turn: PendingTurn, signal: AbortSignal): Promise<StreamResult> => {
@@ -195,7 +200,7 @@ export function useComposeStream(): UseComposeStream {
       } catch (err) {
         if ((err as { name?: string }).name === 'AbortError') return 'done';
         console.warn('[compose-stream] read error', err);
-        return 'failed';
+        return 'interrupted';
       } finally {
         try {
           reader.releaseLock();
@@ -234,6 +239,15 @@ export function useComposeStream(): UseComposeStream {
           return;
         }
         if (result === 'done') return;
+        if (result === 'interrupted') {
+          dispatch({
+            type: 'RUN_ERROR',
+            message: 'Connection lost',
+            detail:
+              'The reply was interrupted, and your message may already have been handled. Check before sending it again.',
+          });
+          return;
+        }
         if (attempt < BACKOFF_MS.length) {
           const delay = BACKOFF_MS[attempt] ?? 400;
           await new Promise((res) => setTimeout(res, delay));
