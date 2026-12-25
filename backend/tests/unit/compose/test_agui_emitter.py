@@ -49,6 +49,10 @@ class TestRunLifecycleEvents:
             "detail": "trace-id=xyz",
         }
 
+    def test_build_run_error_with_code(self) -> None:
+        ev = emit.build_run_error("Gone", code=emit.SESSION_NOT_FOUND)
+        assert ev == {"type": "RUN_ERROR", "message": "Gone", "code": "session_not_found"}
+
 
 @pytest.mark.unit
 class TestTextMessageContent:

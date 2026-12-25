@@ -94,11 +94,21 @@ class RunComposeTurnUseCase:
         from ..interface_adapters import agui_emitter as emit
 
         run_id = str(uuid4())
-        session = await self._load_or_create(input_dto)
+        try:
+            session = await self._load_or_create(input_dto)
+        except SessionNotFoundError as exc:
+            # Expired (Redis TTL) or unknown id: tell the client so it can
+            # start a new session instead of showing a generic error.
+            yield emit.build_run_error(
+                "Compose session not found", detail=exc.detail, code=emit.SESSION_NOT_FOUND
+            )
+            return
         session.status = SessionStatus.STREAMING
         self._append_user_message(session, input_dto.message)
 
-        yield emit.build_run_started(run_id)
+        # Carries the session id so a client on its first turn learns the
+        # server-assigned id; it sends it back on every later turn.
+        yield emit.build_run_started(run_id, session_id=session.id)
 
         ctx = ToolContext(
             user_id=input_dto.user_id,
@@ -265,6 +275,12 @@ class RunComposeTurnUseCase:
         """Fetch the session from Redis or create a fresh one."""
         if input_dto.session_id:
             existing = await self._repo.get(input_dto.session_id)
+            if existing is not None and (
+                existing.user_id != input_dto.user_id
+                or existing.workspace_id != input_dto.workspace_id
+            ):
+                # Someone else's session: indistinguishable from a missing one.
+                existing = None
             if existing is None:
                 # Session id was supplied but missing/expired — surface a
                 # domain error rather than silently starting over.

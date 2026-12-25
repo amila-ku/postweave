@@ -26,14 +26,20 @@ export interface A2UiPayload {
 
 /** AG-UI SSE event shapes (CLAUDE.md §16.2). */
 export type AgUiEvent =
-  | { type: 'RUN_STARTED'; run_id: string }
+  /** `session_id` (non-spec): the server-assigned compose session for this turn. */
+  | { type: 'RUN_STARTED'; run_id: string; session_id?: string }
   | { type: 'TEXT_MESSAGE_CONTENT'; delta: string; message_id?: string }
   | { type: 'TOOL_CALL_START'; payload: A2UiPayload }
   | { type: 'TOOL_CALL_END'; component_id: string }
-  | { type: 'STATE_SNAPSHOT'; component_id: string; props: Record<string, unknown> }
+  | {
+      type: 'STATE_SNAPSHOT';
+      component_id: string;
+      props: Record<string, unknown>;
+    }
   | { type: 'STATE_DELTA'; component_id: string; patch: Operation[] }
-  | { type: 'RUN_FINISHED'; run_id: string }
-  | { type: 'RUN_ERROR'; message: string; detail?: string };
+  | { type: 'RUN_FINISHED'; run_id: string; session_id?: string }
+  /** `code` (non-spec): machine-readable reason, e.g. `session_not_found`. */
+  | { type: 'RUN_ERROR'; message: string; detail?: string; code?: string };
 
 /** Events emitted from the client back to the agent (CLAUDE.md §16.2). */
 export interface ComponentEventPayload<P = unknown> {

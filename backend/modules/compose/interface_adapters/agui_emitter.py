@@ -31,11 +31,22 @@ def build_run_finished(run_id: str, *, session_id: str | None = None) -> dict[st
     return event
 
 
-def build_run_error(message: str, *, detail: str | None = None) -> dict[str, Any]:
-    """`RUN_ERROR` — surface a fatal error to the chat surface."""
+SESSION_NOT_FOUND = "session_not_found"
+
+
+def build_run_error(
+    message: str, *, detail: str | None = None, code: str | None = None
+) -> dict[str, Any]:
+    """`RUN_ERROR` — surface a fatal error to the chat surface.
+
+    ``code`` (non-spec extension) is a machine-readable reason the client
+    can act on, e.g. :data:`SESSION_NOT_FOUND` → start a new session.
+    """
     event: dict[str, Any] = {"type": "RUN_ERROR", "message": message}
     if detail is not None:
         event["detail"] = detail
+    if code is not None:
+        event["code"] = code
     return event
 
 

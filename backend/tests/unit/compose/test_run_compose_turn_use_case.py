@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -302,28 +303,100 @@ async def test_existing_session_id_is_loaded_from_repo(fake_user_id, fake_worksp
     assert repo.store["sess-keep"].messages[-1].role == "assistant"
 
 
+def _end_turn_llm() -> ScriptedLLM:
+    return ScriptedLLM(
+        first_turn=[
+            TextDelta(text="ok", message_id="m"),
+            MessageEnd(message_id="m", stop_reason="end_turn"),
+        ],
+        second_turn=[],
+    )
+
+
 @pytest.mark.asyncio
-async def test_missing_session_id_raises_session_not_found(fake_user_id) -> None:
-    """A session_id that's expired/unknown raises a ``SessionNotFoundError``.
+async def test_unknown_session_id_yields_session_not_found_error(fake_user_id) -> None:
+    """An expired/unknown session_id ends the stream with a coded RUN_ERROR.
 
-    The router maps this to an HTTP error before SSE streaming begins.
+    The stream is already open (HTTP 200) when the use case runs, so the
+    client learns about it from the event, and can start a new session.
     """
-    from modules.compose.entities.exceptions import SessionNotFoundError
-
     repo = FakeRepo()
     llm = ScriptedLLM(first_turn=[], second_turn=[])
     uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[], system_prompt="S")
 
-    with pytest.raises(SessionNotFoundError):
-        await _collect_events(
-            uc,
-            RunComposeTurnInput(
-                user_id=fake_user_id,
-                workspace_id=None,
-                session_id="ghost",
-                message="hi",
-            ),
-        )
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=None,
+            session_id="ghost",
+            message="hi",
+        ),
+    )
+
+    assert len(events) == 1
+    assert events[0]["type"] == "RUN_ERROR"
+    assert events[0]["code"] == "session_not_found"
+    assert llm.stream_turn_calls == 0
+    assert repo.store == {}
+
+
+@pytest.mark.asyncio
+async def test_first_turn_reports_new_session_id(fake_user_id, fake_workspace_id) -> None:
+    """Without a session_id, RUN_STARTED carries the id of the session it creates."""
+    repo = FakeRepo()
+    uc = RunComposeTurnUseCase(llm=_end_turn_llm(), repo=repo, tools=[], system_prompt="S")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=None,
+            message="hi",
+        ),
+    )
+
+    session_id = events[0]["session_id"]
+    assert events[0]["type"] == "RUN_STARTED"
+    assert events[-1] == {
+        "type": "RUN_FINISHED",
+        "run_id": events[0]["run_id"],
+        "session_id": session_id,
+    }
+    # The reported id is the one persisted, so the next turn can load it.
+    assert list(repo.store) == [session_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["other_user", "other_workspace"])
+async def test_someone_elses_session_is_not_found(
+    owner: str, fake_user_id, fake_workspace_id
+) -> None:
+    """A session owned by another user or workspace is treated as missing."""
+    other = uuid4()
+    session = ComposeSession(
+        id="sess-theirs",
+        user_id=other if owner == "other_user" else fake_user_id,
+        workspace_id=other if owner == "other_workspace" else fake_workspace_id,
+    )
+    repo = FakeRepo()
+    repo.store[session.id] = session
+    uc = RunComposeTurnUseCase(llm=_end_turn_llm(), repo=repo, tools=[], system_prompt="S")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id="sess-theirs",
+            message="hi",
+        ),
+    )
+
+    assert [e["type"] for e in events] == ["RUN_ERROR"]
+    assert events[0]["code"] == "session_not_found"
+    assert session.messages == []
 
 
 @pytest.mark.asyncio
