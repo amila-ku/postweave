@@ -1,9 +1,10 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo } from 'react';
 
 import { api } from '@/lib/api';
-import type { Platform } from '@/types/platform';
+import { PLATFORM_LABELS, type Platform } from '@/types/platform';
 
 /**
  * Channel (connected social account) hooks.
@@ -85,6 +86,55 @@ export function useChannels() {
         .json<{ data: Channel[] } | Channel[]>()
         .then((res) => (Array.isArray(res) ? res : res.data)),
   });
+}
+
+/** What to call a channel in the UI: its name, else its platform. */
+export function channelLabel(
+  channel: Pick<Channel, 'display_name' | 'platform'>,
+): string {
+  return channel.display_name || PLATFORM_LABELS[channel.platform];
+}
+
+/**
+ * Labels for a post's target channel ids. Ids with no matching channel
+ * (disconnected since the post was scheduled) are reported as `missing`.
+ */
+export function resolveChannelNames(
+  ids: readonly string[],
+  channels: readonly Channel[] | undefined,
+): { names: string[]; missing: number } {
+  const byId = new Map((channels ?? []).map((c) => [c.id, c]));
+  const names: string[] = [];
+  let missing = 0;
+  for (const id of ids) {
+    const channel = byId.get(id);
+    if (channel) names.push(channelLabel(channel));
+    else missing += 1;
+  }
+  return { names, missing };
+}
+
+/** `resolveChannelNames` against the cached channel list. */
+export function useChannelNames(ids: readonly string[] | undefined): {
+  names: string[];
+  missing: number;
+} {
+  const { data } = useChannels();
+  return useMemo(() => resolveChannelNames(ids ?? [], data), [ids, data]);
+}
+
+/** One-line summary, e.g. "Acme, @acme_x" or "Acme + 1 removed channel". */
+export function formatChannelNames({
+  names,
+  missing,
+}: {
+  names: string[];
+  missing: number;
+}): string {
+  const parts = [...names];
+  if (missing > 0)
+    parts.push(`${missing} removed channel${missing === 1 ? '' : 's'}`);
+  return parts.join(', ');
 }
 
 export function useConnectChannel() {

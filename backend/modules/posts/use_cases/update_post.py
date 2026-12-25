@@ -9,8 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from ..entities.exceptions import EmptyContentError, PostNotDraftError, PostNotFoundError
+from ..entities.exceptions import PostNotDraftError, PostNotFoundError
 from ..entities.post import PostStatus
+from ..entities.post_content import (
+    public_content,
+    stored_target_channel_ids,
+    validate_client_content,
+    with_target_channel_ids,
+)
 from .ports import PostRepository
 
 
@@ -53,6 +59,7 @@ class UpdatePostUseCase:
             PostNotDraftError: If the post is not currently DRAFT.
             EmptyContentError: If the post would have empty content after
                 the update.
+            ReservedContentKeyError: If ``content`` uses a ``_``-prefixed key.
         """
         post = await self._post_repo.get_by_id(input_dto.post_id)
         if post is None:
@@ -60,37 +67,25 @@ class UpdatePostUseCase:
         if post.status != PostStatus.DRAFT:
             raise PostNotDraftError(f"Post {post.id} is in status {post.status.value}, cannot edit")
 
-        existing_targets_raw = post.content.get("_target_channel_ids", []) if post.content else []
-        existing_targets: list[UUID] = []
-        for raw in existing_targets_raw:
-            try:
-                existing_targets.append(UUID(str(raw)))
-            except (TypeError, ValueError):
-                continue
-
-        if input_dto.content is not None:
-            if not input_dto.content or not any(bool(v) for v in input_dto.content.values()):
-                raise EmptyContentError("Post content cannot be empty")
-            new_content = dict(input_dto.content)
-        else:
-            new_content = {
-                k: v for k, v in (post.content or {}).items() if k != "_target_channel_ids"
-            }
+        new_content = (
+            validate_client_content(input_dto.content)
+            if input_dto.content is not None
+            else public_content(post.content)
+        )
 
         targets = (
             list(input_dto.target_channel_ids)
             if input_dto.target_channel_ids is not None
-            else existing_targets
+            else stored_target_channel_ids(post.content)
         )
-        new_content["_target_channel_ids"] = [str(cid) for cid in targets]
 
-        post.content = new_content
+        post.content = with_target_channel_ids(new_content, targets)
         post._touch()  # noqa: SLF001 -- entity-internal helper, intentional within domain
         await self._post_repo.save(post)
 
         return UpdatePostOutput(
             post_id=post.id,
             status=post.status,
-            content={k: v for k, v in new_content.items() if k != "_target_channel_ids"},
+            content=new_content,
             target_channel_ids=targets,
         )

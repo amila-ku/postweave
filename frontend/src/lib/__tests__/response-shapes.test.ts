@@ -8,7 +8,12 @@ import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { completeOAuthCallback } from '@/hooks/use-channels';
+import {
+  type Channel,
+  completeOAuthCallback,
+  formatChannelNames,
+  resolveChannelNames,
+} from '@/hooks/use-channels';
 import { fetchCalendar, fetchQueue } from '@/hooks/use-posts';
 
 import { setTokenAccessor } from '../api';
@@ -32,6 +37,7 @@ const listItem = {
   },
   scheduled_at_utc: '2026-12-26T09:00:00Z',
   user_timezone: 'Asia/Colombo',
+  target_channel_ids: ['c1', 'c2'],
 };
 
 let lastRequest: { url: URL; method: string; body: unknown } | undefined;
@@ -70,6 +76,7 @@ describe('post mapping', () => {
         { platform: 'facebook', content: 'Hello Facebook', media_asset_ids: ['m1'] },
       ]),
       platforms: expect.arrayContaining(['twitter', 'facebook']),
+      target_channel_ids: ['c1', 'c2'],
     });
     expect(post.platforms).toHaveLength(2);
   });
@@ -94,6 +101,12 @@ describe('post mapping', () => {
       target_channel_ids: ['c1'],
       scheduled_at: null,
     });
+  });
+
+  it('defaults target channels to [] when the API omits them', () => {
+    const older: Partial<typeof listItem> = { ...listItem };
+    delete older.target_channel_ids;
+    expect(toPost(older as never).target_channel_ids).toEqual([]);
   });
 
   it('tolerates empty or missing content and lists', () => {
@@ -134,6 +147,27 @@ describe('calendar and queue fetchers', () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]?.content).toBe('Hello Facebook');
     expect(lastRequest?.url.searchParams.get('limit')).toBe('25');
+  });
+});
+
+describe('channel names', () => {
+  const channel = (id: string, display_name: string | null, platform: Channel['platform']) =>
+    ({ id, display_name, platform }) as Channel;
+  const channels = [channel('c1', 'Acme Page', 'facebook'), channel('c2', null, 'twitter')];
+
+  it('labels channels by name, falling back to the platform', () => {
+    expect(resolveChannelNames(['c1', 'c2'], channels)).toEqual({
+      names: ['Acme Page', 'X / Twitter'],
+      missing: 0,
+    });
+  });
+
+  it('counts channels that no longer exist', () => {
+    const resolved = resolveChannelNames(['c1', 'gone', 'gone2'], channels);
+    expect(resolved).toEqual({ names: ['Acme Page'], missing: 2 });
+    expect(formatChannelNames(resolved)).toBe('Acme Page, 2 removed channels');
+    expect(formatChannelNames(resolveChannelNames(['gone'], undefined))).toBe('1 removed channel');
+    expect(formatChannelNames(resolveChannelNames([], channels))).toBe('');
   });
 });
 

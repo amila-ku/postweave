@@ -36,7 +36,8 @@ export interface Post {
   variants: PlatformVariant[];
   platforms: Platform[];
   workspace_id?: string;
-  target_channel_ids?: string[];
+  /** Channels the post publishes to. */
+  target_channel_ids: string[];
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -63,6 +64,8 @@ export interface ApiPostListItem {
   content: PostContent;
   scheduled_at_utc: string | null;
   user_timezone: string | null;
+  /** Channels the post publishes to. Missing from older API versions. */
+  target_channel_ids?: string[];
 }
 
 export interface ApiPostList {
@@ -109,7 +112,10 @@ export function contentFromVariants(variants: PlatformVariant[]): PostContent {
   const content: PostContent = {};
   for (const v of variants) {
     if (!isPlatform(v.platform)) continue;
-    content[v.platform] = { text: v.content, media_asset_ids: v.media_asset_ids ?? [] };
+    content[v.platform] = {
+      text: v.content,
+      media_asset_ids: v.media_asset_ids ?? [],
+    };
   }
   return content;
 }
@@ -126,10 +132,10 @@ export function toPost(raw: ApiPost | ApiPostListItem): Post {
     content: variants.find((v) => v.content)?.content ?? '',
     variants,
     platforms: variants.map((v) => v.platform),
+    target_channel_ids: raw.target_channel_ids ?? [],
     ...(full
       ? {
           workspace_id: full.workspace_id,
-          target_channel_ids: full.target_channel_ids,
           created_at: full.created_at ?? null,
           updated_at: full.updated_at ?? null,
         }

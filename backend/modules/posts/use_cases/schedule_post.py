@@ -19,6 +19,7 @@ from ..entities.exceptions import (
 )
 from ..entities.post import PostStatus
 from ..entities.post_channel import PostChannel, PostChannelStatus
+from ..entities.post_content import stored_target_channel_ids, with_target_channel_ids
 from .ports import PostChannelRepository, PostRepository
 
 
@@ -89,14 +90,7 @@ class SchedulePostUseCase:
         if post is None:
             raise PostNotFoundError(f"Post {input_dto.post_id} not found")
 
-        targets = list(input_dto.target_channel_ids)
-        if not targets:
-            stored_raw = post.content.get("_target_channel_ids", []) if post.content else []
-            for raw in stored_raw:
-                try:
-                    targets.append(UUID(str(raw)))
-                except (TypeError, ValueError):
-                    continue
+        targets = list(input_dto.target_channel_ids) or stored_target_channel_ids(post.content)
         if not targets:
             raise NoChannelsSelectedError(
                 "At least one target channel is required to schedule a post"
@@ -104,9 +98,7 @@ class SchedulePostUseCase:
 
         # Update the stored target_channel_ids to mirror what we are
         # actually fanning out so a subsequent unschedule round-trips.
-        new_content = dict(post.content or {})
-        new_content["_target_channel_ids"] = [str(cid) for cid in targets]
-        post.content = new_content
+        post.content = with_target_channel_ids(post.content, targets)
 
         post.schedule(input_dto.scheduled_at_utc, input_dto.user_timezone)
         await self._post_repo.save(post)

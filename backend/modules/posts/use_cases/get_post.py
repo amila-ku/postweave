@@ -12,6 +12,7 @@ from uuid import UUID
 from ..entities.exceptions import PostNotFoundError
 from ..entities.post import PostStatus
 from ..entities.post_channel import PostChannelStatus
+from ..entities.post_content import public_content, stored_target_channel_ids
 from .ports import PostChannelRepository, PostRepository
 
 
@@ -78,20 +79,13 @@ class GetPostUseCase:
             raise PostNotFoundError(f"Post {input_dto.post_id} not found")
 
         channels = await self._post_channel_repo.list_by_post(post.id)
-        targets_raw = post.content.get("_target_channel_ids", []) if post.content else []
-        targets: list[UUID] = []
-        for raw in targets_raw:
-            try:
-                targets.append(UUID(str(raw)))
-            except (TypeError, ValueError):
-                continue
         return GetPostOutput(
             post_id=post.id,
             workspace_id=post.workspace_id,
             created_by=post.created_by,
             status=post.status,
-            content={k: v for k, v in (post.content or {}).items() if k != "_target_channel_ids"},
-            target_channel_ids=targets,
+            content=public_content(post.content),
+            target_channel_ids=stored_target_channel_ids(post.content),
             scheduled_at_utc=post.scheduled_at_utc,
             user_timezone=post.user_timezone,
             created_at=post.created_at,

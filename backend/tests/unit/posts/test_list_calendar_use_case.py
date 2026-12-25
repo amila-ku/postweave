@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -53,6 +53,10 @@ async def test_list_calendar_returns_window() -> None:
     assert len(output.items) == 2
     # Reserved internal key should not surface in the API content.
     assert all("_target_channel_ids" not in i.content for i in output.items)
+    # ...but the target channels are exposed as a field.
+    assert [i.target_channel_ids for i in output.items] == [
+        [UUID(p.content["_target_channel_ids"][0])] for p in posts
+    ]
     assert all(i.status == PostStatus.SCHEDULED for i in output.items)
 
 
