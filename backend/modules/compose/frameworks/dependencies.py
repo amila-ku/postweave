@@ -65,7 +65,11 @@ def get_compose_session_repository(
 
 def get_llm() -> LLMPort:
     """Return the Anthropic-backed :class:`LLMPort`."""
-    return AnthropicLLM(client=_anthropic_client(), model=settings.anthropic_model)
+    return AnthropicLLM(
+        client=_anthropic_client(),
+        model=settings.anthropic_model,
+        max_tokens=settings.anthropic_max_tokens,
+    )
 
 
 # ---------------------------------------------------------------------------

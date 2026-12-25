@@ -524,3 +524,36 @@ async def test_turn_claim_is_released_after_the_turn(
 
     assert events[-1]["type"] == ("RUN_ERROR" if fails else "RUN_FINISHED")
     assert repo.claims == {}
+
+
+@pytest.mark.asyncio
+async def test_llm_error_event_becomes_run_error_with_detail(
+    fake_user_id, fake_workspace_id
+) -> None:
+    """An LLM error (rate limit, bad model id, refusal) reaches the user as RUN_ERROR.
+
+    Regression: building ``LLMUpstreamError`` used to raise a TypeError, which
+    surfaced as a generic "Internal error during compose turn".
+    """
+    llm = ScriptedLLM(
+        first_turn=[LLMErrorEvent(message="LLM API error", detail="model not found")],
+        second_turn=[],
+    )
+    repo = FakeRepo()
+    uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[], system_prompt="S")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=None,
+            message="hi",
+        ),
+    )
+
+    assert events[-1] == {
+        "type": "RUN_ERROR",
+        "message": "Upstream LLM error",
+        "detail": "model not found",
+    }
