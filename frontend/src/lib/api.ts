@@ -8,7 +8,10 @@ import { refreshAccessToken } from './auth-tokens';
  * - Reads base URL from NEXT_PUBLIC_API_URL.
  * - Attaches the bearer token from the NextAuth session if available.
  * - Surfaces RFC 9457 ProblemDetail bodies as typed errors.
- * - On a 401, refreshes the access token once and retries the request.
+ * - Sends cookies (`credentials: 'include'`) so the API can set and read the
+ *   HttpOnly refresh cookie (ADR-017).
+ * - Gets an access token before the first call after a reload, and on a 401
+ *   refreshes once and retries the request.
  */
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
@@ -60,7 +63,12 @@ export function setTokenAccessor(fn: () => Promise<string | null>): void {
 }
 
 // Endpoints where a 401 means "bad credentials", not "access token expired".
-const NO_REFRESH_PATHS = ['/auth/login', '/auth/signup', '/auth/refresh'];
+const NO_REFRESH_PATHS = ['/auth/login', '/auth/signup', '/auth/refresh', '/auth/logout'];
+
+function isAuthPath(request: Request): boolean {
+  const path = new URL(request.url).pathname;
+  return NO_REFRESH_PATHS.some((p) => path.endsWith(p));
+}
 
 function bearerToken(request: Request): string | null {
   const header = request.headers.get('Authorization');
@@ -70,15 +78,16 @@ function bearerToken(request: Request): string | null {
 export const api: KyInstance = ky.create({
   prefixUrl: `${API_URL}/api/v1`,
   timeout: 30_000,
+  credentials: 'include',
   hooks: {
     afterResponse: [
       // Must run first: the retried response then flows through the hooks below.
       async (request, _opts, response) => {
         if (response.status !== 401) return response;
-        const path = new URL(request.url).pathname;
-        if (NO_REFRESH_PATHS.some((p) => path.endsWith(p))) return response;
+        if (isAuthPath(request)) return response;
         const usedToken = bearerToken(request);
-        if (!usedToken) return response; // anonymous call: nothing to refresh
+        // No token means beforeRequest already tried to refresh and failed.
+        if (!usedToken) return response;
 
         const fresh = await refreshAccessToken(usedToken);
         if (!fresh) return response;
@@ -87,6 +96,7 @@ export const api: KyInstance = ky.create({
         request.headers.set('Authorization', `Bearer ${fresh}`);
         return ky(request, {
           retry: 0,
+          credentials: 'include',
           throwHttpErrors: false,
           timeout: 30_000,
         });
@@ -111,7 +121,10 @@ export const api: KyInstance = ky.create({
     ],
     beforeRequest: [
       async (request) => {
-        const token = await _tokenAccessor();
+        let token = await _tokenAccessor();
+        // After a reload the in-memory token is gone: get one from the refresh
+        // cookie first instead of spending a request on a guaranteed 401.
+        if (!token && !isAuthPath(request)) token = await refreshAccessToken(null);
         if (token) {
           request.headers.set('Authorization', `Bearer ${token}`);
         }

@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { api } from '@/lib/api';
-import { clearTokens, getRefreshToken, storeTokens } from '@/lib/auth-tokens';
+import { broadcastLogout, clearTokens, storeTokens } from '@/lib/auth-tokens';
 
 export { clearTokens, storeTokens };
 
@@ -36,7 +36,8 @@ export interface SignupInput {
 
 export interface AuthTokens {
   access_token: string;
-  refresh_token?: string;
+  /** When the session (HttpOnly refresh cookie) ends. */
+  refresh_token_expires_at?: string;
   token_type?: string;
   expires_in?: number;
 }
@@ -77,23 +78,23 @@ export function useSignup() {
   });
 }
 
+/**
+ * Log out on the server, then locally.
+ *
+ * Local state is cleared only after the server confirms (204): the refresh
+ * token is an HttpOnly cookie only the server can clear, so a "logout" that
+ * failed would otherwise leave a cookie that silently signs the user back in.
+ * On failure the mutation errors and callers should offer a retry.
+ */
 export function useLogout() {
   const queryClient = useQueryClient();
   return useMutation<void, Error, void>({
     mutationFn: async () => {
-      const refreshToken = getRefreshToken();
-      if (!refreshToken) return;
-      try {
-        // Revokes the refresh token server-side (returns 204, no body).
-        await api.post('auth/logout', {
-          json: { refresh_token: refreshToken },
-        });
-      } catch {
-        // Swallow — local logout still proceeds.
-      }
+      // Revokes the refresh token and clears its HttpOnly cookie (204).
+      await api.post('auth/logout', { json: {} });
     },
-    onSettled: () => {
-      clearTokens();
+    onSuccess: () => {
+      broadcastLogout(); // this tab and every other open tab
       queryClient.clear();
     },
   });

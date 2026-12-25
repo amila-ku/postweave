@@ -35,10 +35,14 @@ class MeResponse(UserResponse):
 
 
 class TokenPairResponse(BaseModel):
-    """Access + refresh token pair returned alongside auth responses."""
+    """Access token returned alongside auth responses.
+
+    The refresh token is deliberately absent: it is only ever sent as an
+    HttpOnly cookie (ADR-017). ``refresh_token_expires_at`` tells the client
+    when the session ends.
+    """
 
     access_token: str
-    refresh_token: str
     refresh_token_expires_at: datetime
     token_type: str = "Bearer"
 
@@ -64,7 +68,6 @@ class RefreshTokensResponse(BaseModel):
 
     workspace_id: UUID | None
     access_token: str
-    refresh_token: str
     refresh_token_expires_at: datetime
     token_type: str = "Bearer"
 
@@ -103,7 +106,6 @@ class AuthPresenter:
             workspace_id=output.workspace_id,
             tokens=TokenPairResponse(
                 access_token=output.tokens.access_token,
-                refresh_token=output.tokens.refresh_token,
                 refresh_token_expires_at=output.tokens.refresh_token_expires_at,
             ),
         )
@@ -122,7 +124,6 @@ class AuthPresenter:
             workspace_id=output.workspace_id,
             tokens=TokenPairResponse(
                 access_token=output.tokens.access_token,
-                refresh_token=output.tokens.refresh_token,
                 refresh_token_expires_at=output.tokens.refresh_token_expires_at,
             ),
         )
@@ -133,7 +134,6 @@ class AuthPresenter:
         return RefreshTokensResponse(
             workspace_id=output.workspace_id,
             access_token=output.tokens.access_token,
-            refresh_token=output.tokens.refresh_token,
             refresh_token_expires_at=output.tokens.refresh_token_expires_at,
         )
 

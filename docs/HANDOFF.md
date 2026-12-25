@@ -64,6 +64,7 @@ Next.js 14 App Router, TypeScript strict (`noUncheckedIndexedAccess: true`), des
 - `infra/load-tests/scheduling-burst.js` — k6 scenario per ADR-014
 - `docs/runbooks/local-development.md` — startup, reset, debugging
 - `docs/runbooks/postforme-rollout.md` — Post for Me setup, first live test and rollout checklist
+- `docs/runbooks/production-readiness.md` — steps required before the first production deploy
 
 ---
 
@@ -97,7 +98,7 @@ Next.js 14 App Router, TypeScript strict (`noUncheckedIndexedAccess: true`), des
 2. **`retry_after` is seconds** (not milliseconds). The scheduler treats it as ARQ `defer_by` per ADR-006. Twitter parses either `x-rate-limit-reset` epoch or `Retry-After` seconds.
 3. **Auth → Workspaces cross-module call** lives in `modules/auth/interface_adapters/workspace_bridge.py`. This is a runtime composition wired in `frameworks/dependencies.py`, not a layer violation.
 4. **Compose → Posts bridge** for `schedule_post` tool lives in `modules/compose/interface_adapters/tools/post_scheduler_bridge.py`. Currently noop-bridged in DI; wire to real `CreatePostUseCase` + `SchedulePostUseCase` factories when posts module's `dependencies.py` exposes them.
-5. **Auth token storage on the frontend** is localStorage for foundation. CLAUDE.md §3.2 prefers httpOnly cookies — migrate via NextAuth's `Auth.js` config when implementing CSRF protection.
+5. **Auth token storage on the frontend:** the refresh token is an HttpOnly cookie set by the API and the access token is held in memory (ADR-017). The app and API must be same-site in production.
 6. **SSE auth via `?token=` query param** is documented in `compose/frameworks/router.py`. `fetch()` based clients should use the Bearer header instead.
 
 ---
@@ -175,7 +176,8 @@ postweave/
 │   ├── adr/                        (16 ADRs, kept from original)
 │   └── runbooks/
 │       ├── local-development.md
-│       └── postforme-rollout.md
+│       ├── postforme-rollout.md
+│       └── production-readiness.md
 └── infra/
     ├── otel/collector-config.yaml
     └── load-tests/scheduling-burst.js

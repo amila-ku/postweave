@@ -63,6 +63,28 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "RS256"
     jwt_issuer: str = "postweave"
 
+    # ---- Refresh-token cookie (ADR-017) -------------------------------------
+    # The refresh token travels only in this HttpOnly cookie, never in a body.
+    auth_cookie_name: str = "postweave_refresh"
+    # Leave unset for a host-only cookie. Set (e.g. "postweave.com") only if the
+    # API and app live on different subdomains of one site.
+    auth_cookie_domain: str | None = None
+    # None = Secure everywhere except ENVIRONMENT=local (plain-http localhost).
+    auth_cookie_secure: bool | None = None
+
+    @field_validator("auth_cookie_domain", mode="before")
+    @classmethod
+    def _blank_cookie_domain_is_unset(cls, v: object) -> object:
+        """``AUTH_COOKIE_DOMAIN=`` (empty) means host-only, not ``Domain=``."""
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @property
+    def refresh_cookie_secure(self) -> bool:
+        """Whether the refresh cookie gets the ``Secure`` attribute."""
+        if self.auth_cookie_secure is not None:
+            return self.auth_cookie_secure
+        return self.environment != "local"
+
     # ---- Telemetry -----------------------------------------------------------
     otel_exporter_otlp_endpoint: str = "http://localhost:4317"
     otel_service_name: str = "postweave-api"

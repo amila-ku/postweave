@@ -54,7 +54,7 @@ export function Sidebar(): JSX.Element {
 
   const handleLogout = (): void => {
     logout.mutate(undefined, {
-      onSettled: () => {
+      onSuccess: () => {
         router.push('/login');
       },
     });
@@ -78,8 +78,7 @@ export function Sidebar(): JSX.Element {
         <ul className="flex flex-col gap-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const active =
-              pathname === item.href || pathname?.startsWith(`${item.href}/`);
+            const active = pathname === item.href || pathname?.startsWith(`${item.href}/`);
             return (
               <li key={item.href}>
                 <Link
@@ -114,9 +113,7 @@ export function Sidebar(): JSX.Element {
             <p className="truncate text-sm font-medium text-foreground">
               {user?.full_name ?? 'Account'}
             </p>
-            <p className="truncate text-xs text-muted-foreground">
-              {user?.email ?? ''}
-            </p>
+            <p className="truncate text-xs text-muted-foreground">{user?.email ?? ''}</p>
           </div>
           <Button
             variant="ghost"
@@ -128,6 +125,11 @@ export function Sidebar(): JSX.Element {
             <LogOut className="h-4 w-4" aria-hidden="true" />
           </Button>
         </div>
+        {logout.isError ? (
+          <p role="alert" className="mt-2 px-2 text-xs text-red-600">
+            Couldn&apos;t log out. Check your connection and try again.
+          </p>
+        ) : null}
       </div>
     </aside>
   );
