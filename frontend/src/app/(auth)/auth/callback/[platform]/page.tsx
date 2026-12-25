@@ -5,7 +5,8 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { api, ApiError } from '@/lib/api';
+import { completeOAuthCallback } from '@/hooks/use-channels';
+import { ApiError } from '@/lib/api';
 import { PLATFORMS, type Platform, PLATFORM_LABELS } from '@/types/platform';
 
 type CallbackStatus = 'pending' | 'success' | 'error';
@@ -67,9 +68,7 @@ export default function OAuthCallbackPage({
     let cancelled = false;
     (async () => {
       try {
-        await api
-          .post(`channels/${rawPlatform}/callback`, { json: { code, state } })
-          .json();
+        await completeOAuthCallback(rawPlatform, code, state);
         if (!cancelled) {
           setStatus('success');
           window.setTimeout(() => router.push('/channels'), 1200);
@@ -95,7 +94,10 @@ export default function OAuthCallbackPage({
     <div className="flex flex-col items-center gap-4 text-center">
       {status === 'pending' ? (
         <>
-          <Loader2 className="h-6 w-6 animate-spin text-brand-400" aria-hidden="true" />
+          <Loader2
+            className="h-6 w-6 animate-spin text-brand-400"
+            aria-hidden="true"
+          />
           <h1 className="text-lg font-medium text-foreground">
             Connecting {platformLabel}…
           </h1>

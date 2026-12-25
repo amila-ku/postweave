@@ -20,7 +20,8 @@ export interface Channel {
   id: string;
   workspace_id: string;
   platform: Platform;
-  display_name: string;
+  /** Null when the platform didn't give us a name. */
+  display_name: string | null;
   avatar_url: string | null;
   external_account_id: string;
   status: ChannelStatus;
@@ -42,6 +43,37 @@ export interface SyncChannelsResponse {
   platform: Platform;
   synced: number;
   channels: Channel[];
+}
+
+/** `GET /channels/{platform}/callback` response (OAuthCallbackResponse). */
+export interface OAuthCallbackResult {
+  status: 'ok' | 'error';
+  channel_id?: string | null;
+  platform?: Platform | null;
+  display_name?: string | null;
+  error?: string | null;
+}
+
+/**
+ * Finish a direct OAuth connection (currently X/Twitter): hand the provider's
+ * `code` and `state` to the backend. The endpoint is a GET with query params,
+ * and reports provider/validation failures as `200 { status: "error" }`, so
+ * that case is turned into a thrown Error here.
+ */
+export async function completeOAuthCallback(
+  platform: Platform,
+  code: string,
+  state: string,
+): Promise<OAuthCallbackResult> {
+  const result = await api
+    .get(`channels/${platform}/callback`, { searchParams: { code, state } })
+    .json<OAuthCallbackResult>();
+  if (result.status !== 'ok') {
+    throw new Error(
+      result.error || 'The platform did not complete the connection.',
+    );
+  }
+  return result;
 }
 
 export function useChannels() {

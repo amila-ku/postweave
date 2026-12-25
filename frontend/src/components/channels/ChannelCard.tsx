@@ -22,7 +22,10 @@ interface ChannelCardProps {
  * badge, and reconnect/disconnect actions
  * (CLAUDE.md §6 channels/ChannelCard, §17.7).
  */
-export function ChannelCard({ channel, className }: ChannelCardProps): JSX.Element {
+export function ChannelCard({
+  channel,
+  className,
+}: ChannelCardProps): JSX.Element {
   const connect = useConnectChannel();
   const disconnect = useDisconnectChannel();
 
@@ -53,7 +56,10 @@ export function ChannelCard({ channel, className }: ChannelCardProps): JSX.Eleme
     >
       <Avatar className="h-10 w-10">
         {channel.avatar_url ? (
-          <AvatarImage src={channel.avatar_url} alt={channel.display_name} />
+          <AvatarImage
+            src={channel.avatar_url ?? undefined}
+            alt={channel.display_name ?? PLATFORM_LABELS[channel.platform]}
+          />
         ) : null}
         <AvatarFallback>{initials}</AvatarFallback>
       </Avatar>
@@ -61,7 +67,7 @@ export function ChannelCard({ channel, className }: ChannelCardProps): JSX.Eleme
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <p className="truncate text-sm font-medium text-foreground">
-            {channel.display_name}
+            {channel.display_name ?? PLATFORM_LABELS[channel.platform]}
           </p>
           <PlatformIcon platform={channel.platform} className="h-3.5 w-3.5" />
         </div>
