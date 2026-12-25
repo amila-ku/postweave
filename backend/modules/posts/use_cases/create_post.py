@@ -12,8 +12,8 @@ from uuid import UUID
 
 from shared.ids import new_id
 
-from ..entities.exceptions import EmptyContentError
 from ..entities.post import Post, PostStatus
+from ..entities.post_content import validate_client_content, with_target_channel_ids
 from .ports import PostRepository
 
 
@@ -58,17 +58,15 @@ class CreatePostUseCase:
         Raises:
             EmptyContentError: If ``content`` is empty or contains no
                 non-empty platform variants.
+            ReservedContentKeyError: If ``content`` uses a ``_``-prefixed key.
         """
-        if not input_dto.content or not any(bool(v) for v in input_dto.content.values()):
-            raise EmptyContentError("Post content cannot be empty")
+        client_content = validate_client_content(input_dto.content)
 
         now = datetime.now(UTC)
-        # Persist target_channel_ids inside content under a reserved key so
-        # the schedule use case can later fan them out into PostChannel rows
-        # without changing the ORM shape. The reserved key starts with `_`
-        # so it never collides with a real platform name.
-        content = dict(input_dto.content)
-        content["_target_channel_ids"] = [str(cid) for cid in input_dto.target_channel_ids]
+        # Target channel ids live in content under a reserved key so the
+        # schedule use case can fan them out into PostChannel rows later
+        # without changing the ORM shape (see entities/post_content.py).
+        content = with_target_channel_ids(client_content, list(input_dto.target_channel_ids))
 
         post = Post(
             id=new_id(),
@@ -85,7 +83,7 @@ class CreatePostUseCase:
             post_id=post.id,
             workspace_id=post.workspace_id,
             status=post.status,
-            content=input_dto.content,
+            content=client_content,
             target_channel_ids=list(input_dto.target_channel_ids),
             created_at=now,
         )

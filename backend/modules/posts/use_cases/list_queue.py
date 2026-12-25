@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from ..entities.post import PostStatus
+from ..entities.post_content import public_content, stored_target_channel_ids
 from .ports import PostRepository
 
 
@@ -32,6 +33,7 @@ class QueueItem:
     scheduled_at_utc: datetime
     user_timezone: str | None
     content: dict
+    target_channel_ids: list[UUID] = field(default_factory=list)
 
 
 @dataclass
@@ -75,9 +77,8 @@ class ListQueueUseCase:
                     status=p.status,
                     scheduled_at_utc=p.scheduled_at_utc,
                     user_timezone=p.user_timezone,
-                    content={
-                        k: v for k, v in (p.content or {}).items() if k != "_target_channel_ids"
-                    },
+                    content=public_content(p.content),
+                    target_channel_ids=stored_target_channel_ids(p.content),
                 )
             )
         return ListQueueOutput(items=items)

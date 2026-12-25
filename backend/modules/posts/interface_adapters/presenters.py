@@ -154,6 +154,7 @@ class CalendarItemResponse(BaseModel):
     scheduled_at_utc: datetime | None = None
     user_timezone: str | None = None
     content: dict
+    target_channel_ids: list[UUID] = Field(default_factory=list)
 
 
 class CalendarListResponse(BaseModel):
@@ -170,6 +171,7 @@ class QueueItemResponse(BaseModel):
     scheduled_at_utc: datetime
     user_timezone: str | None = None
     content: dict
+    target_channel_ids: list[UUID] = Field(default_factory=list)
 
 
 class QueueListResponse(BaseModel):
@@ -269,6 +271,7 @@ class PostPresenter:
                     scheduled_at_utc=i.scheduled_at_utc,
                     user_timezone=i.user_timezone,
                     content=i.content,
+                    target_channel_ids=i.target_channel_ids,
                 )
                 for i in output.items
             ]
@@ -285,6 +288,7 @@ class PostPresenter:
                     scheduled_at_utc=i.scheduled_at_utc,
                     user_timezone=i.user_timezone,
                     content=i.content,
+                    target_channel_ids=i.target_channel_ids,
                 )
                 for i in output.items
             ]

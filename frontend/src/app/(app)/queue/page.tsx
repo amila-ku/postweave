@@ -10,20 +10,14 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useDeletePost, type Post } from '@/hooks/use-posts';
 import { useQueue } from '@/hooks/use-queue';
-import { useRouter } from 'next/navigation';
 
 /**
  * Upcoming post queue. Shows next 50 scheduled posts; skeleton while loading
  * and `EmptyState` when empty (CLAUDE.md §18.2, §18.3).
  */
 export default function QueuePage(): JSX.Element {
-  const router = useRouter();
   const { data, isLoading } = useQueue(50);
   const deletePost = useDeletePost();
-
-  const handleEdit = (post: Post): void => {
-    router.push(`/compose?post=${post.id}`);
-  };
 
   const handleCancel = (post: Post): void => {
     deletePost.mutate(post.id);
@@ -56,7 +50,7 @@ export default function QueuePage(): JSX.Element {
           }
         />
       ) : (
-        <QueueList items={data} onEdit={handleEdit} onCancel={handleCancel} />
+        <QueueList items={data} onCancel={handleCancel} />
       )}
     </div>
   );

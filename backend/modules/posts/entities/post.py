@@ -17,6 +17,7 @@ from .exceptions import (
     PostNotScheduledError,
     ScheduledTimeInPastError,
 )
+from .post_content import has_platform_content
 
 
 class PostStatus(str, Enum):
@@ -94,7 +95,7 @@ class Post:
             raise PostNotDraftError(
                 f"Post {self.id} is in status {self.status.value}, cannot schedule"
             )
-        if not self.content:
+        if not has_platform_content(self.content):
             raise EmptyContentError(f"Post {self.id} has no content to publish")
         if at_utc.tzinfo is None:
             raise ValueError("scheduled_at_utc must be timezone-aware")

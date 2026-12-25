@@ -13,28 +13,31 @@ import {
 } from '@/components/ui/dialog';
 import { PostStatusBadge } from '@/components/posts/PostStatusBadge';
 import { PlatformContentVariant } from '@/components/posts/PlatformContentVariant';
+import { formatChannelNames, useChannelNames } from '@/hooks/use-channels';
 import type { Post } from '@/hooks/use-posts';
 
 interface PostPreviewModalProps {
   post: Post | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onEdit?: (post: Post) => void;
   onCancel?: (post: Post) => void;
 }
 
 /**
  * Full post detail drawer — surfaces per-platform variants, status, and
- * scheduled time. Edit/cancel callbacks are wired by the host page
+ * scheduled time and target channels. The cancel callback is wired by the host page
  * (CLAUDE.md §6 posts/PostPreviewModal).
  */
 export function PostPreviewModal({
   post,
   open,
   onOpenChange,
-  onEdit,
   onCancel,
 }: PostPreviewModalProps): JSX.Element | null {
+  // Hooks run before the early return so their order never changes.
+  const channels = formatChannelNames(
+    useChannelNames(post?.target_channel_ids),
+  );
   if (!post) return null;
 
   const scheduledLabel = post.scheduled_at
@@ -50,6 +53,11 @@ export function PostPreviewModal({
             <PostStatusBadge status={post.status} />
             <span>{scheduledLabel}</span>
           </DialogDescription>
+          {channels ? (
+            <p className="text-sm text-muted-foreground">
+              Publishing to {channels}
+            </p>
+          ) : null}
         </DialogHeader>
 
         <div className="flex max-h-96 flex-col gap-3 overflow-y-auto">
@@ -73,9 +81,6 @@ export function PostPreviewModal({
             <Button variant="outline" onClick={() => onCancel(post)}>
               Cancel post
             </Button>
-          ) : null}
-          {onEdit ? (
-            <Button onClick={() => onEdit(post)}>Edit post</Button>
           ) : null}
         </DialogFooter>
       </DialogContent>

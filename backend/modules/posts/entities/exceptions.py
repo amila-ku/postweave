@@ -52,3 +52,10 @@ class EmptyContentError(ValidationError):
 
     error_type = "https://postweave.dev/errors/empty-content"
     title = "Post content cannot be empty"
+
+
+class ReservedContentKeyError(ValidationError):
+    """Raised when client-sent content uses a key reserved for internal state."""
+
+    error_type = "https://postweave.dev/errors/reserved-content-key"
+    title = "Content key is reserved"
