@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -58,6 +59,21 @@ class FakeRepo(ComposeSessionRepositoryPort):
 
     async def delete(self, session_id: str) -> None:
         self.store.pop(session_id, None)
+
+    # Turn claims: session_id -> token. ``busy`` pre-claims sessions.
+    claims: dict[str, str]
+
+    async def acquire_turn(self, session_id: str, *, ttl_seconds: int) -> str | None:
+        claims = self.__dict__.setdefault("claims", {})
+        if session_id in claims:
+            return None
+        claims[session_id] = f"tok-{session_id}"
+        return claims[session_id]
+
+    async def release_turn(self, session_id: str, token: str) -> None:
+        claims = self.__dict__.setdefault("claims", {})
+        if claims.get(session_id) == token:
+            del claims[session_id]
 
 
 class FakeTool(ToolPort):
@@ -303,28 +319,100 @@ async def test_existing_session_id_is_loaded_from_repo(fake_user_id, fake_worksp
     assert repo.store["sess-keep"].messages[-1].role == "assistant"
 
 
+def _end_turn_llm() -> ScriptedLLM:
+    return ScriptedLLM(
+        first_turn=[
+            TextDelta(text="ok", message_id="m"),
+            MessageEnd(message_id="m", stop_reason="end_turn"),
+        ],
+        second_turn=[],
+    )
+
+
 @pytest.mark.asyncio
-async def test_missing_session_id_raises_session_not_found(fake_user_id) -> None:
-    """A session_id that's expired/unknown raises a ``SessionNotFoundError``.
+async def test_unknown_session_id_yields_session_not_found_error(fake_user_id) -> None:
+    """An expired/unknown session_id ends the stream with a coded RUN_ERROR.
 
-    The router maps this to an HTTP error before SSE streaming begins.
+    The stream is already open (HTTP 200) when the use case runs, so the
+    client learns about it from the event, and can start a new session.
     """
-    from modules.compose.entities.exceptions import SessionNotFoundError
-
     repo = FakeRepo()
     llm = ScriptedLLM(first_turn=[], second_turn=[])
     uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[], system_prompt="S")
 
-    with pytest.raises(SessionNotFoundError):
-        await _collect_events(
-            uc,
-            RunComposeTurnInput(
-                user_id=fake_user_id,
-                workspace_id=None,
-                session_id="ghost",
-                message="hi",
-            ),
-        )
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=None,
+            session_id="ghost",
+            message="hi",
+        ),
+    )
+
+    assert len(events) == 1
+    assert events[0]["type"] == "RUN_ERROR"
+    assert events[0]["code"] == "session_not_found"
+    assert llm.stream_turn_calls == 0
+    assert repo.store == {}
+
+
+@pytest.mark.asyncio
+async def test_first_turn_reports_new_session_id(fake_user_id, fake_workspace_id) -> None:
+    """Without a session_id, RUN_STARTED carries the id of the session it creates."""
+    repo = FakeRepo()
+    uc = RunComposeTurnUseCase(llm=_end_turn_llm(), repo=repo, tools=[], system_prompt="S")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=None,
+            message="hi",
+        ),
+    )
+
+    session_id = events[0]["session_id"]
+    assert events[0]["type"] == "RUN_STARTED"
+    assert events[-1] == {
+        "type": "RUN_FINISHED",
+        "run_id": events[0]["run_id"],
+        "session_id": session_id,
+    }
+    # The reported id is the one persisted, so the next turn can load it.
+    assert list(repo.store) == [session_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["other_user", "other_workspace"])
+async def test_someone_elses_session_is_not_found(
+    owner: str, fake_user_id, fake_workspace_id
+) -> None:
+    """A session owned by another user or workspace is treated as missing."""
+    other = uuid4()
+    session = ComposeSession(
+        id="sess-theirs",
+        user_id=other if owner == "other_user" else fake_user_id,
+        workspace_id=other if owner == "other_workspace" else fake_workspace_id,
+    )
+    repo = FakeRepo()
+    repo.store[session.id] = session
+    uc = RunComposeTurnUseCase(llm=_end_turn_llm(), repo=repo, tools=[], system_prompt="S")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id="sess-theirs",
+            message="hi",
+        ),
+    )
+
+    assert [e["type"] for e in events] == ["RUN_ERROR"]
+    assert events[0]["code"] == "session_not_found"
+    assert session.messages == []
 
 
 @pytest.mark.asyncio
@@ -360,6 +448,82 @@ async def test_tool_execute_failure_yields_run_error(fake_user_id, fake_workspac
     types = [e["type"] for e in events]
     assert "RUN_ERROR" in types
     assert "RUN_FINISHED" not in types
+
+
+@pytest.mark.asyncio
+async def test_new_session_is_saved_before_its_id_is_sent(fake_user_id, fake_workspace_id) -> None:
+    """By the time RUN_STARTED reaches the client, the session exists in the repo."""
+    repo = FakeRepo()
+    uc = RunComposeTurnUseCase(llm=_end_turn_llm(), repo=repo, tools=[], system_prompt="S")
+    gen = uc.execute(
+        RunComposeTurnInput(
+            user_id=fake_user_id, workspace_id=fake_workspace_id, session_id=None, message="hi"
+        )
+    )
+
+    first = await gen.__anext__()
+    assert first["type"] == "RUN_STARTED"
+    assert first["session_id"] in repo.store
+    await gen.aclose()
+
+
+@pytest.mark.asyncio
+async def test_busy_session_rejects_a_second_turn(fake_user_id, fake_workspace_id) -> None:
+    """While a turn holds the session, another turn gets turn_in_progress and changes nothing."""
+    session = ComposeSession(id="sess-busy", user_id=fake_user_id, workspace_id=fake_workspace_id)
+    repo = FakeRepo()
+    repo.store[session.id] = session
+    assert await repo.acquire_turn(session.id, ttl_seconds=60) is not None  # turn in flight
+    llm = _end_turn_llm()
+    uc = RunComposeTurnUseCase(llm=llm, repo=repo, tools=[], system_prompt="S")
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=session.id,
+            message="again",
+        ),
+    )
+
+    assert [e["type"] for e in events] == ["RUN_ERROR"]
+    assert events[0]["code"] == "turn_in_progress"
+    assert llm.stream_turn_calls == 0
+    assert session.messages == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_turn_claim_is_released_after_the_turn(
+    fails: bool, fake_user_id, fake_workspace_id
+) -> None:
+    """The claim is released whether the turn finishes or fails."""
+    first_turn = (
+        [LLMErrorEvent(message="LLM API error", detail="boom")]
+        if fails
+        else [
+            TextDelta(text="ok", message_id="m"),
+            MessageEnd(message_id="m", stop_reason="end_turn"),
+        ]
+    )
+    repo = FakeRepo()
+    uc = RunComposeTurnUseCase(
+        llm=ScriptedLLM(first_turn=first_turn, second_turn=[]),
+        repo=repo,
+        tools=[],
+        system_prompt="S",
+    )
+
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id, workspace_id=fake_workspace_id, session_id=None, message="hi"
+        ),
+    )
+
+    assert events[-1]["type"] == ("RUN_ERROR" if fails else "RUN_FINISHED")
+    assert repo.claims == {}
 
 
 @pytest.mark.asyncio

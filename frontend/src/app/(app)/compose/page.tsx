@@ -6,7 +6,6 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { ConversationalComposer } from '@/components/compose/ConversationalComposer';
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useComposeStore } from '@/stores/compose-store';
 
 /**
  * Default landing page after login (CLAUDE.md §18.1, ADR-015).
@@ -15,13 +14,11 @@ import { useComposeStore } from '@/stores/compose-store';
  */
 export default function ComposePage(): JSX.Element {
   const [hydrated, setHydrated] = useState(false);
-  const sessionId = useComposeStore((s) => s.sessionId);
-  const startSession = useComposeStore((s) => s.startSession);
 
+  // The session id comes from the server on the first turn; nothing to set up.
   useEffect(() => {
-    if (!sessionId) startSession();
     setHydrated(true);
-  }, [sessionId, startSession]);
+  }, []);
 
   return (
     <div className="flex h-full flex-col">

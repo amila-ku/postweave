@@ -180,6 +180,7 @@ async def post_component_event(
     controller = HandleComponentEventController(use_case)
     output = await controller.handle(
         user_id=current_user.user_id,
+        workspace_id=current_user.workspace_id,
         session_id=body.session_id,
         component_id=body.component_id,
         event=body.event,
@@ -196,7 +197,11 @@ async def delete_compose_session(
 ) -> Response:
     """Hard-delete a compose session immediately (used on "Start over")."""
     existing = await repo.get(session_id)
-    if existing is not None and existing.user_id == current_user.user_id:
+    if (
+        existing is not None
+        and existing.user_id == current_user.user_id
+        and existing.workspace_id == current_user.workspace_id
+    ):
         await repo.delete(session_id)
     # Always 204 (idempotent + no enumeration via 404).
     return Response(status_code=status.HTTP_204_NO_CONTENT)

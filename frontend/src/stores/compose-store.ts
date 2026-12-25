@@ -6,6 +6,9 @@
  * the conversation by calling `compose/session/<id>` if we have the id; until
  * that endpoint lands, the store starts blank on mount.
  *
+ * Session ids are assigned by the server: a new conversation sends
+ * `session_id: null`, and the id arrives on the first `RUN_STARTED`.
+ *
  * No persistence here on purpose — sessions are server-authoritative.
  */
 
@@ -34,7 +37,7 @@ export interface ComposeStore {
 
   // ----- actions --------------------------------------------------------
   startSession: () => void;
-  setSessionId: (id: string) => void;
+  setSessionId: (id: string | null) => void;
   appendMessage: (msg: ChatMessage) => void;
   appendDelta: (messageId: string, delta: string) => void;
   setActiveAssistantMessage: (id: string | null) => void;
@@ -55,9 +58,10 @@ export const useComposeStore = create<ComposeStore>((set) => ({
   error: null,
   activeAssistantMessageId: null,
 
+  // A new conversation has no id until the server assigns one.
   startSession: () =>
     set({
-      sessionId: uid('session'),
+      sessionId: null,
       messages: [],
       mountedComponents: new Map(),
       componentStates: new Map(),

@@ -52,6 +52,9 @@ from .ports import (
 
 logger = get_logger(__name__)
 
+# How long one turn may hold its session; a crashed turn frees it after this.
+_TURN_CLAIM_TTL_SECONDS = 300
+
 
 @dataclass
 class RunComposeTurnInput:
@@ -94,11 +97,48 @@ class RunComposeTurnUseCase:
         from ..interface_adapters import agui_emitter as emit
 
         run_id = str(uuid4())
-        session = await self._load_or_create(input_dto)
+        try:
+            session = await self._load_or_create(input_dto)
+        except SessionNotFoundError as exc:
+            # Expired (Redis TTL) or unknown id: tell the client so it can
+            # start a new session instead of showing a generic error.
+            yield emit.build_run_error(
+                "Compose session not found", detail=exc.detail, code=emit.SESSION_NOT_FOUND
+            )
+            return
+        if not input_dto.session_id:
+            # Persist a new session before its id is sent to the client, so
+            # a follow-up request with that id always finds it.
+            await self._repo.save(session)
+
+        # One turn at a time per session: a retry or a second tab must not
+        # run alongside a turn that is still in progress.
+        token = await self._repo.acquire_turn(session.id, ttl_seconds=_TURN_CLAIM_TTL_SECONDS)
+        if token is None:
+            yield emit.build_run_error(
+                "Still working on your previous message",
+                detail="Wait for the current reply to finish, then try again.",
+                code=emit.TURN_IN_PROGRESS,
+            )
+            return
+        try:
+            async for event in self._run_turn(session, input_dto, run_id):
+                yield event
+        finally:
+            await self._repo.release_turn(session.id, token)
+
+    async def _run_turn(
+        self, session: ComposeSession, input_dto: RunComposeTurnInput, run_id: str
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Run the turn on a session this request has claimed."""
+        from ..interface_adapters import agui_emitter as emit
+
         session.status = SessionStatus.STREAMING
         self._append_user_message(session, input_dto.message)
 
-        yield emit.build_run_started(run_id)
+        # Carries the session id so a client on its first turn learns the
+        # server-assigned id; it sends it back on every later turn.
+        yield emit.build_run_started(run_id, session_id=session.id)
 
         ctx = ToolContext(
             user_id=input_dto.user_id,
@@ -265,6 +305,12 @@ class RunComposeTurnUseCase:
         """Fetch the session from Redis or create a fresh one."""
         if input_dto.session_id:
             existing = await self._repo.get(input_dto.session_id)
+            if existing is not None and (
+                existing.user_id != input_dto.user_id
+                or existing.workspace_id != input_dto.workspace_id
+            ):
+                # Someone else's session: indistinguishable from a missing one.
+                existing = None
             if existing is None:
                 # Session id was supplied but missing/expired — surface a
                 # domain error rather than silently starting over.

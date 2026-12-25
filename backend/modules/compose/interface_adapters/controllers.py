@@ -62,6 +62,7 @@ class HandleComponentEventController:
         self,
         *,
         user_id: UUID,
+        workspace_id: UUID | None,
         session_id: str,
         component_id: str,
         event: str,
@@ -71,6 +72,7 @@ class HandleComponentEventController:
         return await self._use_case.execute(
             HandleComponentEventInput(
                 user_id=user_id,
+                workspace_id=workspace_id,
                 session_id=session_id,
                 component_id=component_id,
                 event=event,
