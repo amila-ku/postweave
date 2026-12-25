@@ -6,7 +6,7 @@ renders them as RFC 9457 ProblemDetail responses.
 
 from __future__ import annotations
 
-from core.exceptions import AuthorizationError, ConflictError, NotFoundError
+from core.exceptions import AuthorizationError, ConflictError, NotFoundError, ValidationError
 
 
 class WorkspaceNotFoundError(NotFoundError):
@@ -44,3 +44,17 @@ class OnlyOwnerCanDeleteError(AuthorizationError):
 
     error_type = "https://postweave.dev/errors/only-owner-can-delete"
     title = "Only the workspace owner can delete it"
+
+
+class OnlyOwnerCanUpdateError(AuthorizationError):
+    """Raised when a non-owner member tries to change workspace settings."""
+
+    error_type = "https://postweave.dev/errors/only-owner-can-update"
+    title = "Only the workspace owner can change its settings"
+
+
+class InvalidWorkspaceSettingsError(ValidationError):
+    """Raised for an empty/too-long name or an unknown IANA timezone."""
+
+    error_type = "https://postweave.dev/errors/invalid-workspace-settings"
+    title = "Invalid workspace settings"

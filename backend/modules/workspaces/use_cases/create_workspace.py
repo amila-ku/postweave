@@ -13,7 +13,7 @@ from uuid import UUID
 from shared.ids import new_id
 
 from ..entities.exceptions import SlugAlreadyExistsError
-from ..entities.workspace import Workspace
+from ..entities.workspace import Workspace, validate_timezone, validate_workspace_name
 from ..entities.workspace_member import WorkspaceMember
 from .ports import WorkspaceMemberRepository, WorkspaceRepository
 
@@ -68,14 +68,16 @@ class CreateWorkspaceUseCase:
         :attr:`_MAX_SLUG_ATTEMPTS` collisions before giving up with
         :class:`SlugAlreadyExistsError`.
         """
-        slug = await self._unique_slug(_slugify(input_dto.name))
+        name = validate_workspace_name(input_dto.name)
+        default_timezone = validate_timezone(input_dto.default_timezone or "UTC")
+        slug = await self._unique_slug(_slugify(name))
         now = datetime.now(UTC)
         workspace = Workspace(
             id=new_id(),
-            name=input_dto.name.strip(),
+            name=name,
             slug=slug,
             owner_id=input_dto.owner_id,
-            default_timezone=input_dto.default_timezone or "UTC",
+            default_timezone=default_timezone,
             created_at=now,
         )
         await self._workspace_repo.save(workspace)
