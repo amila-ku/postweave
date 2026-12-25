@@ -132,3 +132,14 @@ async def test_refusal_ends_the_turn_with_a_readable_error() -> None:
             events.append(ev)
     assert isinstance(events[-1], LLMErrorEvent)
     assert "declined" in (events[-1].detail or "")
+
+
+def test_max_tokens_comes_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ANTHROPIC_MAX_TOKENS sets the cap, for models with a smaller output limit."""
+    from core.config import Settings
+    from modules.compose.frameworks import dependencies
+
+    assert Settings.model_fields["anthropic_max_tokens"].default == 16000
+    monkeypatch.setattr(dependencies.settings, "anthropic_max_tokens", 4096)
+    llm = dependencies.get_llm()
+    assert llm._max_tokens == 4096  # type: ignore[attr-defined]  # noqa: SLF001
