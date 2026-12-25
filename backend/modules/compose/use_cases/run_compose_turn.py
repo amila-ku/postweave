@@ -212,7 +212,7 @@ class RunComposeTurnUseCase:
                     stop_reason = ev.stop_reason
 
                 elif isinstance(ev, LLMErrorEvent):
-                    raise LLMUpstreamError(ev.message, detail=ev.detail)
+                    raise LLMUpstreamError(ev.detail or ev.message)
 
             # Persist the assistant message produced this turn.
             if assistant_buffer or component_ids_for_message:

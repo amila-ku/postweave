@@ -98,7 +98,10 @@ class Settings(BaseSettings):
 
     # ---- Anthropic (compose agent — ADR-015) ---------------------------------
     anthropic_api_key: SecretStr = SecretStr("")
-    anthropic_model: str = "claude-opus-4-7"
+    anthropic_model: str = "claude-haiku-5-5"
+    # Output cap per compose request; thinking counts toward it. Lower it for a
+    # model with a smaller output limit (e.g. 4096 on Claude 3 Haiku).
+    anthropic_max_tokens: int = Field(default=16000, ge=1)
 
     # ---- Social platform OAuth -----------------------------------------------
     instagram_app_id: str = ""
