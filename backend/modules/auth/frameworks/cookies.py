@@ -5,10 +5,13 @@ therefore XSS) can never read it. It is scoped to the auth endpoints and
 ``SameSite=Strict``, so the browser only sends it on same-site requests to
 ``/api/v1/auth/*``.
 
-Cookie-authenticated endpoints (refresh, logout) also require a JSON request
-body: a cross-site page can't send ``Content-Type: application/json`` without
-a CORS preflight, which the origin allowlist refuses. That backs up
-``SameSite`` as the CSRF defence.
+Every endpoint that reads or sets the cookie (signup, login, refresh, logout)
+also requires ``Content-Type: application/json``. A page on another origin
+can't send that header without a CORS preflight, which the origin allowlist
+refuses. That backs up ``SameSite`` as the CSRF defence, and covers what
+``SameSite`` doesn't: a hostile *same-site* origin (another subdomain) posting
+a body with no Content-Type, which FastAPI would otherwise parse as JSON, to
+log the victim into an attacker's account (login CSRF).
 """
 
 from __future__ import annotations

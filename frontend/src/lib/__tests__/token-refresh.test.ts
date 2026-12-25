@@ -12,10 +12,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { api, setTokenAccessor } from '../api';
 import {
   __resetAuthStateForTests,
+  broadcastLogout,
   getAccessToken,
+  listenForCrossTabLogout,
   purgeLegacyTokens,
   refreshAccessToken,
   SESSION_EXPIRED_EVENT,
+  SessionUnavailableError,
   storeTokens,
 } from '../auth-tokens';
 
@@ -182,12 +185,30 @@ describe('api client with an in-memory access token', () => {
     expect(refreshCalls).toBe(1);
   });
 
-  it('keeps the held token when the refresh endpoint has a server error', async () => {
+  it('a refresh server error fails the request as "unavailable", keeping the session', async () => {
     holdToken('expired');
     session = 'server-error';
+    const onExpired = vi.fn();
+    fakeWindow.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
 
-    await expect(api.get('auth/me').json()).rejects.toMatchObject({ response: { status: 401 } });
+    await expect(api.get('auth/me').json()).rejects.toBeInstanceOf(SessionUnavailableError);
+
     expect(getAccessToken()).toBe('expired');
+    expect(onExpired).not.toHaveBeenCalled();
+    fakeWindow.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  });
+
+  it('after a reload, a refresh server error sends no unauthenticated request', async () => {
+    session = 'server-error';
+
+    await expect(api.get('auth/me').json()).rejects.toBeInstanceOf(SessionUnavailableError);
+    expect(meCalls).toBe(0); // a tokenless /me would 401 and log the user out
+  });
+
+  it('a network error during refresh is "unavailable", not a logout', async () => {
+    server.use(http.post(`${API}/auth/refresh`, () => HttpResponse.error()));
+
+    await expect(refreshAccessToken(null)).rejects.toBeInstanceOf(SessionUnavailableError);
   });
 
   it('does not loop when the retried request is also rejected', async () => {
@@ -244,5 +265,35 @@ describe('token storage', () => {
     await refreshAccessToken(null);
 
     expect([...fakeWindow.localStorage.store.keys()]).toEqual([]);
+  });
+});
+
+describe('cross-tab logout', () => {
+  const otherTab = new BroadcastChannel('postweave:auth');
+  afterAll(() => otherTab.close());
+
+  it("drops this tab's token when another tab logs out", async () => {
+    listenForCrossTabLogout();
+    holdToken('still-valid');
+    const expired = new Promise<void>((resolve) =>
+      fakeWindow.addEventListener(SESSION_EXPIRED_EVENT, () => resolve(), { once: true }),
+    );
+
+    otherTab.postMessage('logout');
+    await expired;
+
+    expect(getAccessToken()).toBeNull();
+  });
+
+  it('tells other tabs after this tab logs out', async () => {
+    holdToken('mine');
+    const received = new Promise<unknown>((resolve) => {
+      otherTab.onmessage = (event) => resolve(event.data);
+    });
+
+    broadcastLogout();
+
+    await expect(received).resolves.toBe('logout');
+    expect(getAccessToken()).toBeNull();
   });
 });

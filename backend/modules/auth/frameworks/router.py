@@ -85,7 +85,11 @@ class RefreshRequest(BaseModel):
 # ---- Endpoints --------------------------------------------------------------
 
 
-@router.post("/signup", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/signup",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_json_request)],
+)
 async def sign_up(
     body: SignUpRequest,
     response: Response,
@@ -105,7 +109,11 @@ async def sign_up(
     return envelope(AuthPresenter.sign_up(output).model_dump(mode="json"))
 
 
-@router.post("/login", status_code=status.HTTP_200_OK)
+@router.post(
+    "/login",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_json_request)],
+)
 async def login(
     body: LoginRequest,
     response: Response,

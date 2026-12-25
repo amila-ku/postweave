@@ -15,6 +15,9 @@
  * and across tabs (which share the cookie) via the Web Locks API, so two tabs
  * never present the same cookie and revoke each other's session.
  *
+ * Logout in one tab is broadcast to the others (BroadcastChannel), which drop
+ * their in-memory tokens and go to /login.
+ *
  * Plain `fetch` on purpose: this module sits below the ky client in api.ts.
  */
 
@@ -26,6 +29,20 @@ export const SESSION_EXPIRED_EVENT = 'postweave:session-expired';
 
 // Pre-ADR-017 builds kept both tokens in localStorage under these keys.
 const LEGACY_STORAGE_KEYS = ['postweave:access_token', 'postweave:refresh_token'];
+
+const AUTH_CHANNEL = 'postweave:auth';
+
+/**
+ * Thrown when the session can't be checked right now (network error, 5xx):
+ * the refresh cookie may still be valid, so the user must not be logged out.
+ * Callers should fail the request and offer a retry.
+ */
+export class SessionUnavailableError extends Error {
+  constructor(message = "Couldn't reach the server to restore your session.") {
+    super(message);
+    this.name = 'SessionUnavailableError';
+  }
+}
 
 let accessToken: string | null = null;
 let inflight: Promise<string | null> | null = null;
@@ -66,6 +83,36 @@ function expireSession(): void {
   if (isBrowser()) window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
 }
 
+// ---- Cross-tab logout ---------------------------------------------------------
+
+let authChannel: BroadcastChannel | null | undefined;
+
+function getAuthChannel(): BroadcastChannel | null {
+  if (authChannel !== undefined) return authChannel;
+  if (!isBrowser() || typeof BroadcastChannel === 'undefined') return (authChannel = null);
+  authChannel = new BroadcastChannel(AUTH_CHANNEL);
+  authChannel.onmessage = (event: MessageEvent) => {
+    if (event.data === 'logout') expireSession();
+  };
+  // Node (tests) keeps the process alive for open channels; browsers ignore this.
+  (authChannel as BroadcastChannel & { unref?: () => void }).unref?.();
+  return authChannel;
+}
+
+/** Start listening for logouts from other tabs. Call once at app start. */
+export function listenForCrossTabLogout(): void {
+  getAuthChannel();
+}
+
+/**
+ * Call after the server confirmed logout: forget the token here and tell the
+ * other tabs to drop theirs (otherwise they stay usable for up to 15 minutes).
+ */
+export function broadcastLogout(): void {
+  clearTokens();
+  getAuthChannel()?.postMessage('logout');
+}
+
 /**
  * Return a fresh access token, or `null` if the session can't be renewed.
  *
@@ -73,9 +120,10 @@ function expireSession(): void {
  * right after a reload). If the held token already differs from it, another
  * request refreshed first and that token is returned without an API call.
  *
- * - Refresh cookie rejected or missing (4xx): token cleared and
- *   SESSION_EXPIRED_EVENT fires.
- * - Network error or 5xx: `null`, nothing cleared (the session may be fine).
+ * - Refresh cookie rejected or missing (4xx): resolves `null`, token cleared
+ *   and SESSION_EXPIRED_EVENT fires.
+ * - Network error or 5xx: rejects with SessionUnavailableError and clears
+ *   nothing, because the session may be fine.
  */
 export function refreshAccessToken(failedToken: string | null): Promise<string | null> {
   if (accessToken && accessToken !== failedToken) return Promise.resolve(accessToken);
@@ -102,23 +150,25 @@ async function doRefresh(): Promise<string | null> {
       body: '{}',
     });
   } catch {
-    return null;
+    throw new SessionUnavailableError();
   }
 
-  if (!response.ok) {
-    if (response.status >= 400 && response.status < 500) expireSession();
+  if (response.status >= 400 && response.status < 500) {
+    expireSession();
     return null;
   }
+  if (!response.ok) throw new SessionUnavailableError();
 
+  let token: string | undefined;
   try {
     const body = (await response.json()) as { data?: StoredTokens } & Partial<StoredTokens>;
-    const token = (body.data ?? body).access_token;
-    if (!token) return null;
-    storeTokens({ access_token: token });
-    return token;
+    token = (body.data ?? body).access_token;
   } catch {
-    return null;
+    // fall through
   }
+  if (!token) throw new SessionUnavailableError('The server sent an unexpected refresh response.');
+  storeTokens({ access_token: token });
+  return token;
 }
 
 /** Test hook: reset module state between tests. */

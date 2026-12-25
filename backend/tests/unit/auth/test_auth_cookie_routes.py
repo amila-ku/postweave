@@ -236,3 +236,27 @@ def test_logout_rejects_non_json_requests(client: TestClient) -> None:
     resp = client.post("/api/v1/auth/logout")
 
     assert resp.status_code == 415
+
+
+@pytest.mark.parametrize("path", ["/api/v1/auth/login", "/api/v1/auth/signup"])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},  # no Content-Type: FastAPI would parse the body as JSON
+        {"Content-Type": "text/plain"},
+        {"Content-Type": "application/x-www-form-urlencoded"},
+    ],
+    ids=["no-content-type", "text-plain", "form"],
+)
+def test_session_creating_routes_reject_non_json(
+    client: TestClient, stubs: dict[str, AsyncMock], path: str, headers: dict[str, str]
+) -> None:
+    """Login CSRF backstop: no cookie is set from a request a foreign page could send."""
+    body = b'{"email": "attacker@example.com", "password": "password123"}'
+
+    resp = client.post(path, content=body, headers=headers)
+
+    assert resp.status_code == 415
+    assert "set-cookie" not in {k.lower() for k in resp.headers}
+    stubs["login"].execute.assert_not_awaited()
+    stubs["signup"].execute.assert_not_awaited()

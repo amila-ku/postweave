@@ -50,13 +50,16 @@ Option 3.
   request. On a 401 it refreshes once and retries.
 
 ### CSRF
-Cookie-authenticated endpoints are the only CSRF surface: `/auth/refresh` and
-`/auth/logout`. All other endpoints use the Bearer header, which browsers
-never attach automatically.
-1. `SameSite=Strict`: browsers don't send the cookie on cross-site requests.
-2. Both endpoints require `Content-Type: application/json` (415 otherwise).
+The CSRF surface is every endpoint that reads or sets the cookie: `/auth/signup`,
+`/auth/login`, `/auth/refresh` and `/auth/logout`. All other endpoints use the
+Bearer header, which browsers never attach automatically.
+1. `SameSite=Strict`: browsers don't send the cookie on cross-site requests, and
+   won't store one set by a cross-site response.
+2. All four require `Content-Type: application/json` (415 otherwise).
    Cross-origin JSON requests need a CORS preflight, which the origin
-   allowlist refuses.
+   allowlist refuses. This also stops a hostile *same-site* origin (e.g. another
+   subdomain) from posting a body with no Content-Type, which FastAPI would
+   parse as JSON, to log the victim into the attacker's account (login CSRF).
 
 ### Concurrency
 Refresh tokens rotate, so two requests presenting the same cookie would revoke
@@ -69,14 +72,20 @@ refreshes across tabs (which share the cookie) with the Web Locks API.
 - Page JavaScript can't read the refresh token, so XSS can no longer steal a
   long-lived credential. It can still act within the open tab while it runs.
 - Logout works with an expired access token and reliably revokes the session.
+  The frontend clears local state only after the server confirms (otherwise
+  the surviving cookie would silently sign the user back in) and broadcasts
+  the logout to other tabs, whose in-memory tokens would otherwise stay usable
+  for up to 15 minutes.
 
 **Negative / trade-offs**
 - **The app and API must be same-site** for the browser to send the cookie
   (`SameSite=Strict`). `localhost:3000` / `localhost:8000` qualify, as do
   `app.example.com` / `api.example.com`. Different registrable domains would
-  need the API served through the frontend (`next.config.mjs` already has an
-  `/api/backend` rewrite) or a `SameSite=None` cookie with stronger CSRF
-  tokens.
+  need the API served through the frontend's origin, or a `SameSite=None`
+  cookie with stronger CSRF tokens. Proxying is a code change: the existing
+  `/api/backend` rewrite serves auth at `/api/backend/v1/auth/*`, outside the
+  cookie's `Path=/api/v1/auth`, and the clients call `/api/v1` directly, so the
+  client base URL and cookie path must change together.
 - Each page load costs one `/auth/refresh` round trip.
 - Non-browser clients (scripts, future mobile app) must keep a cookie jar, or
   get a separate token-based flow later.

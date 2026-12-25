@@ -3,7 +3,7 @@
 import { useState } from 'react';
 
 import { setTokenAccessor } from '@/lib/api';
-import { getAccessToken, purgeLegacyTokens } from '@/lib/auth-tokens';
+import { getAccessToken, listenForCrossTabLogout, purgeLegacyTokens } from '@/lib/auth-tokens';
 
 /**
  * Wires the ky client's token accessor to the local access token store.
@@ -18,11 +18,12 @@ import { getAccessToken, purgeLegacyTokens } from '@/lib/auth-tokens';
  *
  * The access token is held in memory and the refresh token is an HttpOnly
  * cookie (ADR-017); see lib/auth-tokens.ts. Also purges tokens that older
- * builds left in localStorage.
+ * builds left in localStorage, and listens for logouts from other tabs.
  */
 export function TokenBootstrap(): null {
   useState(() => {
     purgeLegacyTokens();
+    listenForCrossTabLogout();
     setTokenAccessor(async () => getAccessToken());
     return null;
   });
