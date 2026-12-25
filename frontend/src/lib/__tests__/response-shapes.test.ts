@@ -14,7 +14,7 @@ import {
   formatChannelNames,
   resolveChannelNames,
 } from '@/hooks/use-channels';
-import { fetchCalendar, fetchQueue } from '@/hooks/use-posts';
+import { fetchCalendar, fetchQueue, schedulePost } from '@/hooks/use-posts';
 
 import { setTokenAccessor } from '../api';
 import { uploadFile } from '../media-upload';
@@ -166,8 +166,46 @@ describe('channel names', () => {
     const resolved = resolveChannelNames(['c1', 'gone', 'gone2'], channels);
     expect(resolved).toEqual({ names: ['Acme Page'], missing: 2 });
     expect(formatChannelNames(resolved)).toBe('Acme Page, 2 removed channels');
-    expect(formatChannelNames(resolveChannelNames(['gone'], undefined))).toBe('1 removed channel');
+    expect(formatChannelNames(resolveChannelNames(['gone'], []))).toBe('1 removed channel');
     expect(formatChannelNames(resolveChannelNames([], channels))).toBe('');
+  });
+
+  it('reports nothing while the channel list is unavailable', () => {
+    expect(resolveChannelNames(['c1', 'gone'], undefined)).toEqual({ names: [], missing: 0 });
+  });
+});
+
+describe('schedulePost', () => {
+  it('sends the time converted to UTC and keeps the user zone', async () => {
+    server.use(
+      http.post(`${API}/posts/p1/schedule`, async ({ request }) => {
+        await record(request);
+        return envelope({
+          id: 'p1',
+          status: 'SCHEDULED',
+          scheduled_at_utc: '2026-12-28T04:30:00Z',
+          user_timezone: 'Asia/Colombo',
+          post_channel_ids: [],
+        });
+      }),
+    );
+    await schedulePost({
+      id: 'p1',
+      scheduled_at_utc: '2026-12-28T10:00:00+05:30',
+      user_timezone: 'Asia/Colombo',
+      target_channel_ids: ['c1'],
+    });
+    expect(lastRequest?.body).toEqual({
+      scheduled_at_utc: '2026-12-28T04:30:00.000Z',
+      user_timezone: 'Asia/Colombo',
+      target_channel_ids: ['c1'],
+    });
+  });
+
+  it('rejects an unparseable time without calling the API', async () => {
+    await expect(schedulePost({ id: 'p1', scheduled_at_utc: 'tomorrow' })).rejects.toThrow(
+      'Invalid scheduled time',
+    );
   });
 });
 

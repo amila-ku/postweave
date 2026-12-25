@@ -98,12 +98,16 @@ export function channelLabel(
 /**
  * Labels for a post's target channel ids. Ids with no matching channel
  * (disconnected since the post was scheduled) are reported as `missing`.
+ * Without a channel list (still loading, or the request failed) nothing
+ * is resolved, so live channels are never shown as removed.
  */
 export function resolveChannelNames(
   ids: readonly string[],
   channels: readonly Channel[] | undefined,
 ): { names: string[]; missing: number } {
-  const byId = new Map((channels ?? []).map((c) => [c.id, c]));
+  // No channel list yet (loading or failed): nothing is known to be missing.
+  if (!channels) return { names: [], missing: 0 };
+  const byId = new Map(channels.map((c) => [c.id, c]));
   const names: string[] = [];
   let missing = 0;
   for (const id of ids) {

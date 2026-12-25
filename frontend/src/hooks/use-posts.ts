@@ -36,7 +36,8 @@ export interface UpdatePostInput {
 
 export interface SchedulePostInput {
   id: string;
-  scheduled_at_utc: string; // ISO8601 with offset
+  /** ISO 8601 with any offset; sent to the API converted to UTC. */
+  scheduled_at_utc: string;
   /** IANA zone the user picked the time in. Defaults to the browser's. */
   user_timezone?: string;
   target_channel_ids?: string[];
@@ -81,8 +82,13 @@ export async function updatePost({
 }
 
 export async function schedulePost(input: SchedulePostInput): Promise<ApiScheduledPost> {
+  const at = new Date(input.scheduled_at_utc);
+  if (Number.isNaN(at.getTime())) {
+    throw new RangeError(`Invalid scheduled time: ${input.scheduled_at_utc}`);
+  }
   const body = {
-    scheduled_at_utc: input.scheduled_at_utc,
+    // The API only accepts UTC (zero offset); the user's zone travels separately.
+    scheduled_at_utc: at.toISOString(),
     user_timezone: input.user_timezone ?? browserTimeZone(),
     target_channel_ids: input.target_channel_ids ?? [],
   };
