@@ -10,6 +10,10 @@ agnostic :class:`LLMEvent` union the use case consumes. We maintain an
 internal mirror of the assistant's message blocks for the current turn so
 that follow-up tool-result turns can include the model's prior tool_use
 blocks as required by the API contract.
+
+Models with thinking on by default (Claude Haiku 5.5 and later) return
+``thinking`` blocks; those are replayed unchanged with the tool results,
+and they count toward ``max_tokens``.
 """
 
 from __future__ import annotations
@@ -39,7 +43,8 @@ from ..use_cases.ports import (
 
 logger = get_logger(__name__)
 
-_DEFAULT_MAX_TOKENS = 4096
+# Thinking counts toward this cap; leave room for it on top of the reply.
+_DEFAULT_MAX_TOKENS = 16000
 
 
 class AnthropicLLM(LLMPort):
@@ -147,6 +152,7 @@ class AnthropicLLM(LLMPort):
         # The model's message_id for this turn (first MessageStart event).
         message_id: str | None = None
         stop_reason: str | None = None
+        refusal_category: str | None = None
 
         try:
             async with self._client.messages.stream(
@@ -227,6 +233,8 @@ class AnthropicLLM(LLMPort):
                         self._last_assistant_blocks = (
                             _final_message_blocks(final_msg) if final_msg else []
                         )
+                        details = getattr(final_msg, "stop_details", None)
+                        refusal_category = getattr(details, "category", None)
 
         except anthropic.APIStatusError as exc:
             logger.warning(
@@ -235,15 +243,23 @@ class AnthropicLLM(LLMPort):
                 error=str(exc),
             )
             yield LLMErrorEvent(message="LLM API error", detail=str(exc))
-            raise LLMUpstreamError("Anthropic API error", detail=str(exc)) from exc
+            raise LLMUpstreamError(f"Anthropic API error: {exc}") from exc
         except anthropic.APIConnectionError as exc:
             logger.warning("compose.llm.connection_error", error=str(exc))
             yield LLMErrorEvent(message="LLM connection error", detail=str(exc))
-            raise LLMUpstreamError("Anthropic connection error", detail=str(exc)) from exc
+            raise LLMUpstreamError(f"Anthropic connection error: {exc}") from exc
         except anthropic.APIError as exc:
             logger.warning("compose.llm.api_error", error=str(exc))
             yield LLMErrorEvent(message="LLM error", detail=str(exc))
-            raise LLMUpstreamError("Anthropic error", detail=str(exc)) from exc
+            raise LLMUpstreamError(f"Anthropic error: {exc}") from exc
+
+        if stop_reason == "refusal":
+            # A safety classifier declined the request (HTTP 200). There is no
+            # answer to show, so end the turn with an error the user can read.
+            logger.info("compose.llm.refusal", category=refusal_category)
+            detail = "The model declined this request. Try rephrasing it."
+            yield LLMErrorEvent(message="Request declined", detail=detail)
+            raise LLMUpstreamError(detail)
 
         yield MessageEnd(message_id=message_id, stop_reason=stop_reason)
 
@@ -311,7 +327,19 @@ def _final_message_blocks(final_msg: Any) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     for b in content:
         bt = getattr(b, "type", None)
-        if bt == "text":
+        if bt == "thinking":
+            # Replayed unchanged (signature included) with the tool results;
+            # the text is empty by default and must still be kept.
+            blocks.append(
+                {
+                    "type": "thinking",
+                    "thinking": getattr(b, "thinking", "") or "",
+                    "signature": getattr(b, "signature", "") or "",
+                }
+            )
+        elif bt == "redacted_thinking":
+            blocks.append({"type": "redacted_thinking", "data": getattr(b, "data", "") or ""})
+        elif bt == "text":
             blocks.append({"type": "text", "text": getattr(b, "text", "") or ""})
         elif bt == "tool_use":
             blocks.append(

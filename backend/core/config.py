@@ -98,7 +98,7 @@ class Settings(BaseSettings):
 
     # ---- Anthropic (compose agent — ADR-015) ---------------------------------
     anthropic_api_key: SecretStr = SecretStr("")
-    anthropic_model: str = "claude-opus-4-7"
+    anthropic_model: str = "claude-haiku-5-5"
 
     # ---- Social platform OAuth -----------------------------------------------
     instagram_app_id: str = ""
