@@ -20,6 +20,7 @@ from core.telemetry import get_logger
 from ..entities.compose_session import (
     ChatMessage,
     ComposeSession,
+    ScheduledPostRecord,
     SessionStatus,
 )
 from ..use_cases.ports import ComposeSessionRepositoryPort
@@ -61,6 +62,16 @@ def _serialise(session: ComposeSession) -> str:
                 for m in session.messages
             ],
             "mounted_components": session.mounted_components,
+            "scheduled_posts": [
+                {
+                    "post_id": p.post_id,
+                    "scheduled_at_utc": p.scheduled_at_utc.isoformat(),
+                    "platforms": list(p.platforms),
+                    "channel_ids": list(p.channel_ids),
+                    "excerpt": p.excerpt,
+                }
+                for p in session.scheduled_posts
+            ],
         },
         separators=(",", ":"),
     )
@@ -87,6 +98,17 @@ def _deserialise(raw: str) -> ComposeSession:
             for m in data.get("messages", [])
         ],
         mounted_components=dict(data.get("mounted_components", {})),
+        # Sessions saved before scheduling was recorded have no such key.
+        scheduled_posts=[
+            ScheduledPostRecord(
+                post_id=p["post_id"],
+                scheduled_at_utc=datetime.fromisoformat(p["scheduled_at_utc"]),
+                platforms=list(p.get("platforms", [])),
+                channel_ids=list(p.get("channel_ids", [])),
+                excerpt=p.get("excerpt", ""),
+            )
+            for p in data.get("scheduled_posts", [])
+        ],
     )
 
 

@@ -8,21 +8,26 @@ AG-UI event sequence and persists the session.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from modules.compose.entities.compose_session import (
     ComposeSession,
+    ScheduledPostRecord,
     SessionStatus,
 )
 from modules.compose.use_cases.ports import (
+    ChannelSummary,
     ComposeSessionRepositoryPort,
     LLMErrorEvent,
     LLMEvent,
     LLMPort,
     MessageEnd,
+    PostingContextSummary,
     TextDelta,
     ToolContext,
     ToolPort,
@@ -117,6 +122,7 @@ class ScriptedLLM(LLMPort):
         self.stream_turn_calls = 0
         self.continue_calls = 0
         self.last_tool_results: list[ToolResult] = []
+        self.contexts: list[str] = []
 
     async def stream_turn(
         self,
@@ -124,8 +130,10 @@ class ScriptedLLM(LLMPort):
         user_message: str,
         tools: list[dict[str, Any]],
         system_prompt: str,
+        context: str = "",
     ) -> AsyncIterator[LLMEvent]:
         self.stream_turn_calls += 1
+        self.contexts.append(context)
         for ev in self._first:
             yield ev
 
@@ -135,8 +143,10 @@ class ScriptedLLM(LLMPort):
         tool_results: list[ToolResult],
         tools: list[dict[str, Any]],
         system_prompt: str,
+        context: str = "",
     ) -> AsyncIterator[LLMEvent]:
         self.continue_calls += 1
+        self.contexts.append(context)
         self.last_tool_results = list(tool_results)
         for ev in self._second:
             yield ev
@@ -557,3 +567,135 @@ async def test_llm_error_event_becomes_run_error_with_detail(
         "message": "Upstream LLM error",
         "detail": "model not found",
     }
+
+
+# ---------------------------------------------------------------------------
+# Per-turn context and scheduled-post bookkeeping
+# ---------------------------------------------------------------------------
+
+
+class SchedulingTool(ToolPort):
+    """Stands in for ``schedule_post``: returns a scheduled-post record."""
+
+    name = "schedule_post"
+    description = "Schedule."
+    input_schema: dict[str, Any] = {"type": "object"}
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        return ToolResult(
+            tool_use_id="",
+            tool_name=self.name,
+            component={"id": "sc-1", "type": "ScheduleConfirmation", "props": {}},
+            tool_result_content="scheduled",
+            scheduled_post=ScheduledPostRecord(
+                post_id="p1",
+                scheduled_at_utc=datetime(2027, 1, 1, tzinfo=UTC),
+                platforms=["twitter"],
+                channel_ids=["c1"],
+                excerpt="hi",
+            ),
+        )
+
+
+class SnapshotRepo(FakeRepo):
+    """Records (status, scheduled post count) at each save."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.snapshots: list[tuple[SessionStatus, int]] = []
+
+    async def save(self, session: ComposeSession) -> None:
+        self.snapshots.append((session.status, len(session.scheduled_posts)))
+        await super().save(session)
+
+
+def _schedule_turns() -> ScriptedLLM:
+    return ScriptedLLM(
+        first_turn=[
+            ToolUseStart(tool_use_id="tu-1", tool_name="schedule_post"),
+            ToolUseEnd(tool_use_id="tu-1", tool_name="schedule_post", arguments={}),
+            MessageEnd(message_id="m-1", stop_reason="tool_use"),
+        ],
+        second_turn=[
+            TextDelta(text="Done.", message_id="m-2"),
+            MessageEnd(message_id="m-2", stop_reason="end_turn"),
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_turn_context_reaches_every_llm_call(fake_user_id, fake_workspace_id) -> None:
+    scheduler = AsyncMock()
+    scheduler.get_posting_context = AsyncMock(
+        return_value=PostingContextSummary(
+            timezone="Asia/Colombo",
+            channels=[ChannelSummary(id="c1", platform="twitter", name="@b", is_active=True)],
+        )
+    )
+    llm = _schedule_turns()
+    uc = RunComposeTurnUseCase(
+        llm=llm,
+        repo=FakeRepo(),
+        tools=[SchedulingTool()],
+        system_prompt="S",
+        post_scheduler=scheduler,
+        clock=lambda: datetime(2026, 12, 26, 15, 0, tzinfo=UTC),
+    )
+    await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=None,
+            message="post it",
+        ),
+    )
+
+    scheduler.get_posting_context.assert_awaited_once_with(fake_workspace_id)
+    assert len(llm.contexts) == 2 and llm.contexts[0] == llm.contexts[1]
+    assert "2026-12-26T20:30+05:30" in llm.contexts[0]
+    assert 'twitter "@b" id=c1' in llm.contexts[0]
+
+
+@pytest.mark.asyncio
+async def test_context_lookup_failure_does_not_fail_the_turn(
+    fake_user_id, fake_workspace_id
+) -> None:
+    scheduler = AsyncMock()
+    scheduler.get_posting_context = AsyncMock(side_effect=RuntimeError("db down"))
+    llm = _end_turn_llm()
+    uc = RunComposeTurnUseCase(
+        llm=llm, repo=FakeRepo(), tools=[], system_prompt="S", post_scheduler=scheduler
+    )
+    events = await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=None,
+            message="hi",
+        ),
+    )
+    assert events[-1]["type"] == "RUN_FINISHED"
+
+
+@pytest.mark.asyncio
+async def test_scheduled_post_is_saved_before_the_turn_finishes(
+    fake_user_id, fake_workspace_id
+) -> None:
+    repo = SnapshotRepo()
+    uc = RunComposeTurnUseCase(
+        llm=_schedule_turns(), repo=repo, tools=[SchedulingTool()], system_prompt="S"
+    )
+    await _collect_events(
+        uc,
+        RunComposeTurnInput(
+            user_id=fake_user_id,
+            workspace_id=fake_workspace_id,
+            session_id=None,
+            message="post it",
+        ),
+    )
+    # A save mid-turn (still STREAMING) already carries the record.
+    assert (SessionStatus.STREAMING, 1) in repo.snapshots
+    assert repo.snapshots[-1] == (SessionStatus.AWAITING_INPUT, 1)

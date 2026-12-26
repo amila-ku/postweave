@@ -59,3 +59,43 @@ class ReservedContentKeyError(ValidationError):
 
     error_type = "https://postweave.dev/errors/reserved-content-key"
     title = "Content key is reserved"
+
+
+class UnsupportedPlatformError(ValidationError):
+    """Raised when a post targets a platform the product does not support."""
+
+    error_type = "https://postweave.dev/errors/unsupported-platform"
+    title = "Unsupported platform"
+
+
+class ContentTooLongError(ValidationError):
+    """Raised when a platform's text exceeds that platform's character limit."""
+
+    error_type = "https://postweave.dev/errors/content-too-long"
+    title = "Post text is too long for a platform"
+
+
+class ChannelResolutionError(ValidationError):
+    """Raised when requested platforms or accounts can't be mapped to channels.
+
+    ``detail`` lists every problem (no account, account needs reconnecting,
+    more than one account to choose from, unknown account id). It is written
+    to be shown to the user as-is.
+    """
+
+    error_type = "https://postweave.dev/errors/channel-resolution"
+    title = "Could not choose the accounts to post to"
+
+
+class MediaNotAttachableError(ValidationError):
+    """Raised when media can't be attached: missing, foreign, not ready, or required."""
+
+    error_type = "https://postweave.dev/errors/media-not-attachable"
+    title = "Media cannot be attached"
+
+
+class DuplicateRequestInProgressError(ConflictError):
+    """Raised when an identical create-and-schedule request is still running."""
+
+    error_type = "https://postweave.dev/errors/duplicate-request-in-progress"
+    title = "This post is already being scheduled"

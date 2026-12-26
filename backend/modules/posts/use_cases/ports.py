@@ -7,11 +7,15 @@ in ``interface_adapters/repositories.py``.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from ..entities.channel_targeting import TargetChannel
 from ..entities.post import Post
 from ..entities.post_channel import PostChannel
+from ..entities.publish_rules import PostableMedia
 
 
 class PostRepository(ABC):
@@ -107,3 +111,96 @@ class PostChannelRepository(ABC):
     @abstractmethod
     async def delete_for_post(self, post_id: UUID) -> None:
         """Remove all fan-out rows for a post (used on unschedule)."""
+
+
+class PostMediaRepository(ABC):
+    """Persistence port for the post ↔ media link (``post_media``)."""
+
+    @abstractmethod
+    async def link(self, post_id: UUID, media_ids: list[UUID]) -> None:
+        """Attach media to a post; position is each id's index in ``media_ids``."""
+
+
+class ChannelDirectory(ABC):
+    """Read port: the connected accounts a workspace can post to."""
+
+    @abstractmethod
+    async def list_for_workspace(self, workspace_id: UUID) -> list[TargetChannel]:
+        """Return the workspace's non-deleted channels, any status."""
+
+
+class WorkspaceDirectory(ABC):
+    """Read port: workspace facts needed to schedule a post."""
+
+    @abstractmethod
+    async def get_timezone(self, workspace_id: UUID) -> str:
+        """Return the workspace's default IANA timezone (``"UTC"`` if unknown)."""
+
+    @abstractmethod
+    async def get_media(self, workspace_id: UUID, media_ids: list[UUID]) -> list[PostableMedia]:
+        """Return the non-deleted assets among ``media_ids`` owned by the workspace."""
+
+
+@dataclass
+class PostingTx:
+    """Repositories that share one database transaction."""
+
+    posts: PostRepository
+    post_channels: PostChannelRepository
+    post_media: PostMediaRepository
+    channels: ChannelDirectory
+    workspace: WorkspaceDirectory
+
+
+class PostingUnitOfWork(ABC):
+    """Opens a transaction for creating and scheduling a post.
+
+    Leaving the context normally commits; leaving it with an exception rolls
+    back. Each ``begin()`` is its own transaction, independent of any HTTP
+    request session.
+    """
+
+    @abstractmethod
+    def begin(self) -> AbstractAsyncContextManager[PostingTx]:
+        """Return a context manager that yields a :class:`PostingTx`."""
+
+
+@dataclass(frozen=True)
+class StoredScheduleResult:
+    """What an idempotency key remembers about a post it already created."""
+
+    post_id: UUID
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """Outcome of :meth:`IdempotencyStore.reserve`.
+
+    Exactly one of these holds: ``token`` is set (this caller owns the key and
+    must ``complete`` or ``release`` it), ``existing`` is set (a previous call
+    finished), or ``in_progress`` is ``True`` (another call holds the key).
+    """
+
+    token: str | None = None
+    existing: StoredScheduleResult | None = None
+    in_progress: bool = False
+
+
+class IdempotencyStore(ABC):
+    """Remembers create-and-schedule requests so a repeat doesn't create a second post."""
+
+    @abstractmethod
+    async def reserve(self, key: str) -> Reservation:
+        """Claim ``key`` for this caller, or report who already has it."""
+
+    @abstractmethod
+    async def complete(self, key: str, token: str, result: StoredScheduleResult) -> None:
+        """Record the finished result under ``key`` if ``token`` still owns it."""
+
+    @abstractmethod
+    async def release(self, key: str, token: str) -> None:
+        """Drop the claim on ``key`` if ``token`` still owns it."""
+
+    @abstractmethod
+    async def forget(self, key: str) -> None:
+        """Delete ``key`` whatever it holds (used when its post no longer exists)."""

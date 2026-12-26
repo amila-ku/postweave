@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from ..entities.compose_session import ComposeSession
+from ..entities.compose_session import ComposeSession, ScheduledPostRecord
 
 # ---------------------------------------------------------------------------
 # LLM streaming events — adapter-agnostic shape the use case consumes
@@ -81,16 +81,11 @@ LLMEvent = TextDelta | ToolUseStart | ToolUseDelta | ToolUseEnd | MessageEnd | L
 
 @dataclass
 class ToolContext:
-    """Per-invocation context passed to every tool's `execute()`.
-
-    `db_session` is typed as `Any` so the use cases layer does not import
-    SQLAlchemy. Concrete bridge adapters (layer 3) cast as needed.
-    """
+    """Per-invocation context passed to every tool's `execute()`."""
 
     user_id: UUID
     workspace_id: UUID | None
     session_id: str
-    db_session: Any | None = None
 
 
 @dataclass
@@ -108,6 +103,8 @@ class ToolResult:
     component: dict[str, Any] | None
     tool_result_content: str | list[dict[str, Any]]
     is_error: bool = False
+    scheduled_post: ScheduledPostRecord | None = None
+    """Set by ``schedule_post`` on success so the turn records it on the session."""
 
 
 # ---------------------------------------------------------------------------
@@ -125,8 +122,12 @@ class LLMPort(ABC):
         user_message: str,
         tools: list[dict[str, Any]],
         system_prompt: str,
+        context: str = "",
     ) -> AsyncIterator[LLMEvent]:
         """Stream a single agent turn.
+
+        ``context`` is per-turn text (current time, accounts…) sent after the
+        system prompt. It changes every turn, so it must not be cached with it.
 
         Implementations must transparently handle tool-use loops with the
         LLM, yielding `LLMEvent`s in the order the use case can consume.
@@ -139,6 +140,7 @@ class LLMPort(ABC):
         tool_results: list[ToolResult],
         tools: list[dict[str, Any]],
         system_prompt: str,
+        context: str = "",
     ) -> AsyncIterator[LLMEvent]:
         """Send tool_result blocks back to the model and stream the follow-up turn."""
 
@@ -194,35 +196,68 @@ class ToolPort(ABC):
 
 @dataclass
 class SchedulePostBridgeInput:
-    """Input DTO for the schedule-post bridge — plain data only."""
+    """Input DTO for the schedule-post bridge — plain data only.
+
+    ``workspace_id`` and ``user_id`` come from the authenticated token, never
+    from the model. ``scheduled_at`` must be timezone-aware.
+    """
 
     workspace_id: UUID
     user_id: UUID
+    session_id: str
     platforms: list[str]
     content: str
     scheduled_at: datetime
+    platform_overrides: dict[str, str] = field(default_factory=dict)
+    channel_ids: list[str] = field(default_factory=list)
     media_asset_ids: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ChannelSummary:
+    """A connected account, as the compose module sees it."""
+
+    id: str
+    platform: str
+    name: str
+    is_active: bool
 
 
 @dataclass
 class SchedulePostBridgeOutput:
     """Result returned by the schedule-post bridge."""
 
-    post_ids: list[str]
+    post_id: str
     scheduled_at: datetime
+    user_timezone: str
     platforms: list[str]
+    channels: list[ChannelSummary]
+    already_existed: bool = False
+
+
+@dataclass
+class PostingContextSummary:
+    """What the workspace can post to: its timezone and accounts."""
+
+    timezone: str
+    channels: list[ChannelSummary]
 
 
 class PostSchedulerPort(ABC):
-    """Bridge to the posts module's CreatePost + SchedulePost use cases.
+    """Bridge to the posts module (create-and-schedule, posting context).
 
-    The concrete `post_scheduler_bridge.py` adapter is the ONLY place that
-    imports across module boundaries — by going through this port we keep
-    the compose module decoupled.
+    The concrete ``post_scheduler_bridge.py`` adapter is the only compose file
+    outside the DI wiring (``frameworks/dependencies.py``) that imports the
+    posts module. Errors it raises are ``DomainError``
+    subclasses whose ``detail`` is safe to show the user.
     """
 
     @abstractmethod
     async def create_and_schedule(
         self, input_dto: SchedulePostBridgeInput
     ) -> SchedulePostBridgeOutput:
-        """Create a draft post and schedule it across the requested platforms."""
+        """Create a post and schedule it, atomically, to the resolved accounts."""
+
+    @abstractmethod
+    async def get_posting_context(self, workspace_id: UUID) -> PostingContextSummary:
+        """Return the workspace's timezone and connected accounts."""

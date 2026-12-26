@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..entities.post import Post, PostStatus
 from ..entities.post_channel import PostChannel, PostChannelStatus
-from ..frameworks.orm_models import PostChannelORM, PostORM
-from ..use_cases.ports import PostChannelRepository, PostRepository
+from ..frameworks.orm_models import PostChannelORM, PostMediaORM, PostORM
+from ..use_cases.ports import PostChannelRepository, PostMediaRepository, PostRepository
 
 
 class SQLAlchemyPostRepository(PostRepository):
@@ -253,3 +253,17 @@ class SQLAlchemyPostChannelRepository(PostChannelRepository):
             tiktok_allow_duet=entity.tiktok_allow_duet,
             tiktok_allow_stitch=entity.tiktok_allow_stitch,
         )
+
+
+class SQLAlchemyPostMediaRepository(PostMediaRepository):
+    """Persistence adapter for the ``post_media`` join table."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        """Bind the adapter to an async SQLAlchemy session."""
+        self._session = session
+
+    async def link(self, post_id: UUID, media_ids: list[UUID]) -> None:
+        """Insert one row per media id, positioned by list order."""
+        for position, media_id in enumerate(media_ids):
+            self._session.add(PostMediaORM(post_id=post_id, media_id=media_id, position=position))
+        await self._session.flush()

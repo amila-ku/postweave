@@ -23,7 +23,7 @@ Clean Architecture FastAPI app with **strict 4-layer dependency rule** (entities
 | `channels/shared/` | ✅ Full | OAuth init/complete, list/disconnect/refresh, Fernet token encryption, daily refresh cron |
 | `channels/twitter/` | ✅ Full | OAuth 2.0 + PKCE, publish to `/2/tweets`, v1.1 media upload, threading via `reply.in_reply_to_tweet_id`, rate-limit-aware (`rl:twitter:{channel_id}`), 429 + `Retry-After` parsing |
 | `channels/{instagram,facebook,tiktok}/` | ⛔ Stubs | Both ports implemented but every method raises `NotImplementedError` with structured warning log |
-| `compose/` | ✅ Full | SSE endpoint (Bearer or `?token=`), Anthropic streaming + tool use + **prompt caching** (`cache_control: ephemeral`), 6 tools wired to 6 A2UI cards, Redis session repo (TTL 24h) |
+| `compose/` | ✅ Full | SSE endpoint (Bearer or `?token=`), Anthropic streaming + tool use + **prompt caching** (`cache_control: ephemeral`), 6 tools wired to 6 A2UI cards, Redis session repo (TTL 24h), `schedule_post` creates real scheduled posts (seam 4) |
 
 **Cross-cutting (`core/`):**
 
@@ -72,15 +72,18 @@ Next.js 14 App Router, TypeScript strict (`noUncheckedIndexedAccess: true`), des
 
 1. **Sign up → workspace created** → tokens issued (auth → workspace bridge).
 2. **Connect X / Twitter** → OAuth state issued → user redirected to twitter.com → callback exchanges code → encrypted tokens persisted → Channel row created.
-3. **Compose a post** → user types in `/compose` → SSE stream from Anthropic → 5-step tool dance (`render_platform_picker` → `render_post_composer` → `suggest_time_slots` → `preview_post` → `schedule_post`).
-4. **Schedule executes** → APScheduler tick → acquires leader lock → finds due posts → enqueues ARQ jobs → worker resolves the channel's `(platform, provider)` route → `TwitterGateway` (direct) or `PostForMeGateway` publishes → marks PUBLISHED with platform URL. (Before ADR-016 the scheduler built `TwitterGateway()` without a DB session, so every scheduled publish failed with "requires a session"; the factory is now session-bound.)
+3. **Compose a post** → user types in `/compose` → SSE stream from Anthropic → 5-step tool dance (`render_platform_picker` → `render_post_composer` → `suggest_time_slots` → `preview_post` → `schedule_post`) → `schedule_post` creates and schedules a real post (seam 4).
+4. **Schedule executes** *(blocked: nothing starts the poller yet, #54)* → APScheduler tick → acquires leader lock → finds due posts → enqueues ARQ jobs → worker resolves the channel's `(platform, provider)` route → `TwitterGateway` (direct) or `PostForMeGateway` publishes → marks PUBLISHED with platform URL. (Before ADR-016 the scheduler built `TwitterGateway()` without a DB session, so every scheduled publish failed with "requires a session"; the factory is now session-bound.)
 5. **Calendar / queue views** → invalidated after schedule via TanStack Query.
 6. **Token expiry** → daily ARQ cron enqueues refresh tasks → `RefreshChannelTokenUseCase` rotates tokens or marks `NEEDS_RECONNECT`.
-7. **Soft delete + GDPR purge** → daily `handle_gdpr_purge` ARQ job hard-deletes rows past `deletion_scheduled_at`.
+7. **Soft delete + GDPR purge** → daily `handle_gdpr_purge` ARQ job hard-deletes rows past `deletion_scheduled_at`. *(Broken for workspaces that have scheduled posts: RESTRICT foreign keys block the delete, #55.)*
 
 ---
 
 ## What does NOT work (foundation cut-offs)
+
+- **Publishing scheduled posts** — `start_scheduler()` exists but nothing calls it, so SCHEDULED posts are never picked up (#54).
+- **GDPR hard delete of a workspace with scheduled posts** — fails on `ON DELETE RESTRICT` foreign keys (#55).
 
 - **Instagram / Facebook / TikTok *direct* integrations** — the `("direct", platform)` gateways are placeholders that raise `NotImplementedError`. These platforms connect and publish through Post for Me instead (ADR-016, section below). Live verification needs a Post for Me account + API key, which this repo cannot supply.
 - **Engagement analytics ingest** — Phase 3.
@@ -97,7 +100,7 @@ Next.js 14 App Router, TypeScript strict (`noUncheckedIndexedAccess: true`), des
 1. **Two `PublishResult` classes** with identical shape live in `modules/scheduler/use_cases/ports.py` and `modules/channels/shared/use_cases/ports.py`. Runtime duck-types compatibly; scheduler's use case treats any thrown exception (incl. stubs' `NotImplementedError`) as terminal failure. Long term: consolidate into a single shared kernel.
 2. **`retry_after` is seconds** (not milliseconds). The scheduler treats it as ARQ `defer_by` per ADR-006. Twitter parses either `x-rate-limit-reset` epoch or `Retry-After` seconds.
 3. **Auth → Workspaces cross-module call** lives in `modules/auth/interface_adapters/workspace_bridge.py`. This is a runtime composition wired in `frameworks/dependencies.py`, not a layer violation.
-4. **Compose → Posts bridge** for `schedule_post` tool lives in `modules/compose/interface_adapters/tools/post_scheduler_bridge.py`. Currently noop-bridged in DI; wire to real `CreatePostUseCase` + `SchedulePostUseCase` factories when posts module's `dependencies.py` exposes them.
+4. **Compose → Posts bridge** for the `schedule_post` tool lives in `modules/compose/interface_adapters/tools/post_scheduler_bridge.py` and is the only compose file outside the DI wiring (`frameworks/dependencies.py`) that imports the posts module. It calls `CreateAndSchedulePostUseCase` (posts), which picks the accounts, checks text and media per platform, and creates, schedules and attaches media in **one transaction** of its own (`SQLAlchemyPostingUnitOfWork`, not the request session, because compose tools run while the SSE response streams). Repeats within a compose session are de-duplicated with a Redis idempotency key. The agent also gets a per-turn context block (time, workspace timezone, accounts, picked media, posts already scheduled). See ADR-015, "Scheduling from the compose agent". Limits: scheduled posts are **not published until the poller is started (#54)**; the HTTP posts API still lacks workspace scoping (#53); a workspace with scheduled posts can't be hard-deleted (#55).
 5. **Auth token storage on the frontend:** the refresh token is an HttpOnly cookie set by the API and the access token is held in memory (ADR-017). The app and API must be same-site in production.
 6. **SSE auth via `?token=` query param** is documented in `compose/frameworks/router.py`. `fetch()` based clients should use the Bearer header instead.
 
