@@ -18,11 +18,17 @@ from ..use_cases.delete_workspace import (
     DeleteWorkspaceOutput,
     DeleteWorkspaceUseCase,
 )
+from ..use_cases.get_current_workspace import (
+    CurrentWorkspaceOutput,
+    GetCurrentWorkspaceInput,
+    GetCurrentWorkspaceUseCase,
+)
 from ..use_cases.get_my_workspaces import (
     GetMyWorkspacesInput,
     GetMyWorkspacesOutput,
     GetMyWorkspacesUseCase,
 )
+from ..use_cases.update_workspace import UpdateWorkspaceInput, UpdateWorkspaceUseCase
 
 
 class CreateWorkspaceController:
@@ -68,4 +74,44 @@ class DeleteWorkspaceController:
         """Run the use case and return its output DTO."""
         return await self._use_case.execute(
             DeleteWorkspaceInput(workspace_id=workspace_id, requested_by=requested_by)
+        )
+
+
+class GetCurrentWorkspaceController:
+    """Bridge ``GET /workspaces/current`` to :class:`GetCurrentWorkspaceUseCase`."""
+
+    def __init__(self, use_case: GetCurrentWorkspaceUseCase) -> None:
+        """Wire the controller with its use case."""
+        self._use_case = use_case
+
+    async def handle(self, *, workspace_id: UUID | None, user_id: UUID) -> CurrentWorkspaceOutput:
+        """Run the use case."""
+        return await self._use_case.execute(
+            GetCurrentWorkspaceInput(workspace_id=workspace_id, user_id=user_id)
+        )
+
+
+class UpdateWorkspaceController:
+    """Bridge ``PATCH /workspaces/current`` to :class:`UpdateWorkspaceUseCase`."""
+
+    def __init__(self, use_case: UpdateWorkspaceUseCase) -> None:
+        """Wire the controller with its use case."""
+        self._use_case = use_case
+
+    async def handle(
+        self,
+        *,
+        workspace_id: UUID | None,
+        requested_by: UUID,
+        name: str | None,
+        default_timezone: str | None,
+    ) -> CurrentWorkspaceOutput:
+        """Run the use case."""
+        return await self._use_case.execute(
+            UpdateWorkspaceInput(
+                workspace_id=workspace_id,
+                requested_by=requested_by,
+                name=name,
+                default_timezone=default_timezone,
+            )
         )

@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import cast
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..entities.workspace import Workspace
@@ -79,6 +79,29 @@ class SQLAlchemyWorkspaceRepository(WorkspaceRepository):
         """Insert or update a workspace via SQLAlchemy ``merge``."""
         orm = self._to_orm(workspace)
         await self._session.merge(orm)
+        await self._session.flush()
+
+    async def update_settings(
+        self,
+        workspace_id: UUID,
+        *,
+        name: str | None = None,
+        default_timezone: str | None = None,
+    ) -> None:
+        """Update only the supplied settings columns in a single statement."""
+        values: dict[str, str] = {}
+        if name is not None:
+            values["name"] = name
+        if default_timezone is not None:
+            values["default_timezone"] = default_timezone
+        if not values:
+            return
+        stmt = (
+            update(WorkspaceORM)
+            .where(WorkspaceORM.id == workspace_id, WorkspaceORM.deleted_at.is_(None))
+            .values(**values)
+        )
+        await self._session.execute(stmt)
         await self._session.flush()
 
     async def hard_delete(self, workspace_id: UUID) -> None:

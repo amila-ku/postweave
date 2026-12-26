@@ -13,8 +13,10 @@ from ..interface_adapters.repositories import (
 )
 from ..use_cases.create_workspace import CreateWorkspaceUseCase
 from ..use_cases.delete_workspace import DeleteWorkspaceUseCase
+from ..use_cases.get_current_workspace import GetCurrentWorkspaceUseCase
 from ..use_cases.get_my_workspaces import GetMyWorkspacesUseCase
 from ..use_cases.ports import WorkspaceMemberRepository, WorkspaceRepository
+from ..use_cases.update_workspace import UpdateWorkspaceUseCase
 
 
 def get_workspace_repository(
@@ -52,3 +54,19 @@ def get_delete_workspace_use_case(
 ) -> DeleteWorkspaceUseCase:
     """Return a configured :class:`DeleteWorkspaceUseCase`."""
     return DeleteWorkspaceUseCase(workspace_repo, member_repo)
+
+
+def get_get_current_workspace_use_case(
+    workspace_repo: WorkspaceRepository = Depends(get_workspace_repository),
+    member_repo: WorkspaceMemberRepository = Depends(get_workspace_member_repository),
+) -> GetCurrentWorkspaceUseCase:
+    """Return a wired :class:`GetCurrentWorkspaceUseCase`."""
+    return GetCurrentWorkspaceUseCase(workspace_repo, member_repo)
+
+
+def get_update_workspace_use_case(
+    workspace_repo: WorkspaceRepository = Depends(get_workspace_repository),
+    member_repo: WorkspaceMemberRepository = Depends(get_workspace_member_repository),
+) -> UpdateWorkspaceUseCase:
+    """Return a wired :class:`UpdateWorkspaceUseCase`."""
+    return UpdateWorkspaceUseCase(workspace_repo, member_repo)

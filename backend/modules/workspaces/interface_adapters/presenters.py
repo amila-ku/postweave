@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ..use_cases.create_workspace import CreateWorkspaceOutput
 from ..use_cases.delete_workspace import DeleteWorkspaceOutput
+from ..use_cases.get_current_workspace import CurrentWorkspaceOutput
 from ..use_cases.get_my_workspaces import GetMyWorkspacesOutput
 
 
@@ -26,6 +27,12 @@ class WorkspaceResponse(BaseModel):
     owner_id: UUID
     default_timezone: str
     created_at: datetime | None = None
+
+
+class CurrentWorkspaceResponse(WorkspaceResponse):
+    """A workspace plus the caller's role (``OWNER``, ``EDITOR`` or ``VIEWER``)."""
+
+    role: str
 
 
 class WorkspaceListResponse(BaseModel):
@@ -44,6 +51,20 @@ class WorkspaceDeletionResponse(BaseModel):
 
 class WorkspacePresenter:
     """Static helpers mapping output DTOs to response models."""
+
+    @staticmethod
+    def current(output: CurrentWorkspaceOutput) -> CurrentWorkspaceResponse:
+        """Translate :class:`CurrentWorkspaceOutput` to :class:`CurrentWorkspaceResponse`."""
+        ws = output.workspace
+        return CurrentWorkspaceResponse(
+            id=ws.id,
+            name=ws.name,
+            slug=ws.slug,
+            owner_id=ws.owner_id,
+            default_timezone=ws.default_timezone,
+            created_at=ws.created_at,
+            role=output.role,
+        )
 
     @staticmethod
     def created(output: CreateWorkspaceOutput) -> WorkspaceResponse:
