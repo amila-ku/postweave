@@ -39,20 +39,25 @@ export default function ConnectChannelPage(): JSX.Element {
     }
     if (fired.current) return;
     fired.current = true;
-    connect.mutate(rawPlatform, {
-      onSuccess: (data) => {
+    // Await mutateAsync rather than passing callbacks to mutate(): those are
+    // dropped once the observer unsubscribes, which React's dev double mount
+    // does right after this run, so the redirect would never happen.
+    (async () => {
+      try {
+        const data = await connect.mutateAsync(rawPlatform);
         if (!mounted.current) return;
         window.location.href = data.authorize_url;
-      },
-      onError: (err) => {
+      } catch (err) {
         if (!mounted.current) return;
-        const message =
+        setError(
           err instanceof ApiError
             ? err.problem.detail || err.problem.title
-            : err.message;
-        setError(message);
-      },
-    });
+            : err instanceof Error
+              ? err.message
+              : 'Could not start the connection.',
+        );
+      }
+    })();
     // We deliberately fire the mutation exactly once on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [known, rawPlatform]);
