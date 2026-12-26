@@ -65,7 +65,10 @@ async def test_owner_updates_name_and_timezone_slug_unchanged() -> None:
         )
     )
 
-    workspace_repo.save.assert_awaited_once_with(workspace)
+    workspace_repo.update_settings.assert_awaited_once_with(
+        workspace.id, name="Acme Social", default_timezone="Asia/Colombo"
+    )
+    workspace_repo.save.assert_not_awaited()
     assert output.workspace.name == "Acme Social"
     assert output.workspace.default_timezone == "Asia/Colombo"
     assert output.workspace.slug == "my-workspace"
@@ -74,7 +77,11 @@ async def test_owner_updates_name_and_timezone_slug_unchanged() -> None:
 
 @pytest.mark.unit
 async def test_omitted_fields_stay_unchanged() -> None:
-    """Sending only the timezone keeps the name."""
+    """Sending only the timezone keeps the name and writes only the timezone.
+
+    Writing only the sent field means a concurrent name change isn't
+    overwritten with the stale name loaded here.
+    """
     workspace, workspace_repo, member_repo, user_id = _setup()
 
     await UpdateWorkspaceUseCase(workspace_repo, member_repo).execute(
@@ -85,6 +92,9 @@ async def test_omitted_fields_stay_unchanged() -> None:
 
     assert workspace.name == "My Workspace"
     assert workspace.default_timezone == "Europe/London"
+    workspace_repo.update_settings.assert_awaited_once_with(
+        workspace.id, name=None, default_timezone="Europe/London"
+    )
 
 
 @pytest.mark.unit
@@ -105,7 +115,7 @@ async def test_invalid_settings_are_rejected_and_nothing_changes(
             )
         )
 
-    workspace_repo.save.assert_not_awaited()
+    workspace_repo.update_settings.assert_not_awaited()
     assert (workspace.name, workspace.default_timezone) == ("My Workspace", "UTC")
 
 
@@ -128,7 +138,7 @@ async def test_only_the_owner_can_update(
         await UpdateWorkspaceUseCase(workspace_repo, member_repo).execute(
             UpdateWorkspaceInput(workspace_id=workspace.id, requested_by=user_id, name="Nope")
         )
-    workspace_repo.save.assert_not_awaited()
+    workspace_repo.update_settings.assert_not_awaited()
 
 
 @pytest.mark.unit
@@ -159,13 +169,14 @@ async def test_no_or_deleted_workspace_is_not_found() -> None:
 
 
 @pytest.mark.unit
-async def test_create_rejects_unknown_timezone() -> None:
-    """Create validates the timezone too (it used to store any string)."""
+@pytest.mark.parametrize("tz", ["Not/AZone", ""])
+async def test_create_rejects_invalid_timezone(tz: str) -> None:
+    """Create validates the timezone as given; an explicit empty one isn't turned into UTC."""
     workspace_repo, member_repo = AsyncMock(), AsyncMock()
     workspace_repo.get_by_slug.return_value = None
 
     with pytest.raises(InvalidWorkspaceSettingsError):
         await CreateWorkspaceUseCase(workspace_repo, member_repo).execute(
-            CreateWorkspaceInput(owner_id=uuid4(), name="Acme", default_timezone="Not/AZone")
+            CreateWorkspaceInput(owner_id=uuid4(), name="Acme", default_timezone=tz)
         )
     workspace_repo.save.assert_not_awaited()

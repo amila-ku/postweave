@@ -30,6 +30,23 @@ export interface UpdateWorkspaceInput {
   default_timezone?: string;
 }
 
+/**
+ * The fields in `values` that differ from the loaded workspace. Sending only
+ * these keeps a name-only save from re-validating (or overwriting) the
+ * timezone, and the other way round.
+ */
+export function changedWorkspaceFields(
+  loaded: Pick<CurrentWorkspace, 'name' | 'default_timezone'>,
+  values: Required<UpdateWorkspaceInput>,
+): UpdateWorkspaceInput {
+  const changes: UpdateWorkspaceInput = {};
+  if (values.name !== loaded.name) changes.name = values.name;
+  if (values.default_timezone !== loaded.default_timezone) {
+    changes.default_timezone = values.default_timezone;
+  }
+  return changes;
+}
+
 const CURRENT_WORKSPACE_KEY = ['workspace', 'current'] as const;
 
 export async function fetchCurrentWorkspace(): Promise<CurrentWorkspace> {

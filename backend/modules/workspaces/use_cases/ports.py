@@ -31,6 +31,20 @@ class WorkspaceRepository(ABC):
         """Insert or update the given workspace."""
 
     @abstractmethod
+    async def update_settings(
+        self,
+        workspace_id: UUID,
+        *,
+        name: str | None = None,
+        default_timezone: str | None = None,
+    ) -> None:
+        """Write only the given settings columns; ``None`` leaves a column as it is.
+
+        A targeted ``UPDATE`` so concurrent changes to other fields aren't
+        overwritten with stale values.
+        """
+
+    @abstractmethod
     async def list_for_user(self, user_id: UUID) -> list[Workspace]:
         """Return all active workspaces the user is a member of."""
 

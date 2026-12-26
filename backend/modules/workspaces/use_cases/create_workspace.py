@@ -69,7 +69,7 @@ class CreateWorkspaceUseCase:
         :class:`SlugAlreadyExistsError`.
         """
         name = validate_workspace_name(input_dto.name)
-        default_timezone = validate_timezone(input_dto.default_timezone or "UTC")
+        default_timezone = validate_timezone(input_dto.default_timezone)
         slug = await self._unique_slug(_slugify(name))
         now = datetime.now(UTC)
         workspace = Workspace(

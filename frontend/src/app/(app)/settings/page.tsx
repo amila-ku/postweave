@@ -10,7 +10,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useCurrentUser } from '@/hooks/use-auth';
-import { useCurrentWorkspace, useUpdateWorkspace } from '@/hooks/use-workspace';
+import {
+  changedWorkspaceFields,
+  useCurrentWorkspace,
+  useUpdateWorkspace,
+} from '@/hooks/use-workspace';
 
 /** Shown when the browser can't list every IANA zone. */
 const COMMON_TIMEZONES = [
@@ -67,6 +71,7 @@ export default function WorkspaceSettingsPage(): JSX.Element {
   const workspace = useCurrentWorkspace();
   const update = useUpdateWorkspace();
   const isOwner = workspace.data?.role === 'OWNER';
+  const canEdit = isOwner && !update.isPending;
   const zones = useMemo(
     () => timezoneOptions(workspace.data?.default_timezone),
     [workspace.data?.default_timezone],
@@ -82,18 +87,33 @@ export default function WorkspaceSettingsPage(): JSX.Element {
     defaultValues: { name: '', default_timezone: 'UTC' },
   });
 
-  // Fill the form with the saved values once they load (and after a save).
+  // Fill the form with the saved values when they load, after a save, and on
+  // background refetches. `keepDirtyValues` keeps any field the user has
+  // edited, so a refetch never throws away unsaved input.
   useEffect(() => {
     if (workspace.data) {
-      reset({
-        name: workspace.data.name,
-        default_timezone: workspace.data.default_timezone,
-      });
+      reset(
+        {
+          name: workspace.data.name,
+          default_timezone: workspace.data.default_timezone,
+        },
+        { keepDirtyValues: true },
+      );
     }
   }, [workspace.data, reset]);
 
   const onSubmit = handleSubmit((values) => {
-    update.mutate(values);
+    if (!workspace.data) return;
+    const changes = changedWorkspaceFields(workspace.data, values);
+    if (Object.keys(changes).length === 0) {
+      // e.g. only whitespace was added to the name: nothing to save.
+      reset({
+        name: workspace.data.name,
+        default_timezone: workspace.data.default_timezone,
+      });
+      return;
+    }
+    update.mutate(changes);
   });
 
   return (
@@ -124,7 +144,7 @@ export default function WorkspaceSettingsPage(): JSX.Element {
               <Input
                 id="ws-name"
                 aria-invalid={Boolean(errors.name)}
-                disabled={!isOwner}
+                disabled={!canEdit}
                 {...register('name')}
               />
               {errors.name ? (
@@ -142,7 +162,7 @@ export default function WorkspaceSettingsPage(): JSX.Element {
               <select
                 id="ws-tz"
                 className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={!isOwner}
+                disabled={!canEdit}
                 {...register('default_timezone')}
               >
                 {zones.map((tz) => (

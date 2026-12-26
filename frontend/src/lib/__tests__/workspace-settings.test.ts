@@ -4,7 +4,11 @@ import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { fetchCurrentWorkspace, updateCurrentWorkspace } from '@/hooks/use-workspace';
+import {
+  changedWorkspaceFields,
+  fetchCurrentWorkspace,
+  updateCurrentWorkspace,
+} from '@/hooks/use-workspace';
 
 import { setTokenAccessor } from '../api';
 
@@ -72,5 +76,25 @@ describe('workspace settings API', () => {
     await expect(updateCurrentWorkspace({ name: 'x' })).rejects.toThrow(
       'Only the workspace owner can change its settings',
     );
+  });
+});
+
+describe('changedWorkspaceFields', () => {
+  const loaded = { name: 'My Workspace', default_timezone: 'UTC' };
+
+  it('returns only the name when only the name changed', () => {
+    expect(changedWorkspaceFields(loaded, { name: 'Acme', default_timezone: 'UTC' })).toEqual({
+      name: 'Acme',
+    });
+  });
+
+  it('returns only the timezone when only the timezone changed', () => {
+    expect(
+      changedWorkspaceFields(loaded, { name: 'My Workspace', default_timezone: 'Asia/Colombo' }),
+    ).toEqual({ default_timezone: 'Asia/Colombo' });
+  });
+
+  it('returns nothing when nothing changed', () => {
+    expect(changedWorkspaceFields(loaded, { ...loaded })).toEqual({});
   });
 });
