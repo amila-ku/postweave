@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 from fastapi import Depends
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.db import get_db_session
 
+from ..interface_adapters.posting_unit_of_work import SQLAlchemyPostingUnitOfWork
+from ..interface_adapters.redis_idempotency_store import RedisIdempotencyStore
 from ..interface_adapters.repositories import (
     SQLAlchemyPostChannelRepository,
     SQLAlchemyPostRepository,
 )
+from ..use_cases.create_and_schedule_post import CreateAndSchedulePostUseCase
 from ..use_cases.create_post import CreatePostUseCase
 from ..use_cases.delete_post import DeletePostUseCase
 from ..use_cases.get_post import GetPostUseCase
+from ..use_cases.get_posting_context import GetPostingContextUseCase
 from ..use_cases.list_calendar import ListCalendarUseCase
 from ..use_cases.list_queue import ListQueueUseCase
 from ..use_cases.mark_publishing import MarkPublishingUseCase
@@ -101,3 +106,22 @@ def get_mark_publishing_use_case(
 ) -> MarkPublishingUseCase:
     """Return a configured :class:`MarkPublishingUseCase`."""
     return MarkPublishingUseCase(post_repo)
+
+
+# ---- Session-independent builders ---------------------------------------------
+# These open their own transactions (one per call) instead of using the
+# request session, so they are safe to call while a streaming response is
+# being sent (the compose agent). Plain functions, not ``Depends`` providers.
+
+
+def build_create_and_schedule_post_use_case(redis: Redis) -> CreateAndSchedulePostUseCase:
+    """Return a :class:`CreateAndSchedulePostUseCase` with its own transactions."""
+    return CreateAndSchedulePostUseCase(
+        uow=SQLAlchemyPostingUnitOfWork(),
+        idempotency=RedisIdempotencyStore(redis),
+    )
+
+
+def build_get_posting_context_use_case() -> GetPostingContextUseCase:
+    """Return a :class:`GetPostingContextUseCase` with its own transaction."""
+    return GetPostingContextUseCase(SQLAlchemyPostingUnitOfWork())

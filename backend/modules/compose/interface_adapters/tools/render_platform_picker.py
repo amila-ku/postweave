@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from shared.platforms import SUPPORTED_PLATFORMS
+
 from ...use_cases.ports import ToolContext, ToolPort, ToolResult
 from ._common import stable_component_id, summarise_for_llm
 
-_SUPPORTED = ["instagram", "facebook", "tiktok", "twitter"]
+_SUPPORTED = list(SUPPORTED_PLATFORMS)
 
 
 class RenderPlatformPickerTool(ToolPort):

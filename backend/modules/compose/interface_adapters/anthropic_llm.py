@@ -24,6 +24,7 @@ from typing import Any
 
 import anthropic
 from anthropic import AsyncAnthropic
+from anthropic.types import TextBlockParam
 
 from core.telemetry import get_logger
 
@@ -77,6 +78,7 @@ class AnthropicLLM(LLMPort):
         user_message: str,
         tools: list[dict[str, Any]],
         system_prompt: str,
+        context: str = "",
     ) -> AsyncIterator[LLMEvent]:
         """Start a fresh assistant turn from `user_message`.
 
@@ -91,6 +93,7 @@ class AnthropicLLM(LLMPort):
             messages=self._running_messages,
             tools=tools,
             system_prompt=system_prompt,
+            context=context,
         ):
             yield ev
 
@@ -100,6 +103,7 @@ class AnthropicLLM(LLMPort):
         tool_results: list[ToolResult],
         tools: list[dict[str, Any]],
         system_prompt: str,
+        context: str = "",
     ) -> AsyncIterator[LLMEvent]:
         """Send tool_result blocks back to the model and stream the follow-up.
 
@@ -123,6 +127,7 @@ class AnthropicLLM(LLMPort):
             messages=self._running_messages,
             tools=tools,
             system_prompt=system_prompt,
+            context=context,
         ):
             yield ev
 
@@ -134,15 +139,20 @@ class AnthropicLLM(LLMPort):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         system_prompt: str,
+        context: str = "",
     ) -> AsyncIterator[LLMEvent]:
         """Open a single SDK stream and translate events into ``LLMEvent``."""
-        cached_system = [
+        cached_system: list[TextBlockParam] = [
             {
                 "type": "text",
                 "text": system_prompt,
                 "cache_control": {"type": "ephemeral"},
             }
         ]
+        if context:
+            # Changes every turn (clock, accounts): after the cache breakpoint so
+            # the constant prompt and tools stay cached.
+            cached_system.append({"type": "text", "text": context})
         cached_tools = _with_tool_cache_control(tools)
 
         # Track in-flight tool_use blocks: index -> {id, name, json_chunks}.

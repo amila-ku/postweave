@@ -16,7 +16,7 @@ Tool-use loop:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -27,6 +27,7 @@ from core.telemetry import get_logger
 from ..entities.compose_session import (
     ChatMessage,
     ComposeSession,
+    ScheduledPostRecord,
     SessionStatus,
 )
 from ..entities.exceptions import (
@@ -41,6 +42,8 @@ from .ports import (
     LLMEvent,
     LLMPort,
     MessageEnd,
+    PostingContextSummary,
+    PostSchedulerPort,
     TextDelta,
     ToolContext,
     ToolPort,
@@ -49,6 +52,7 @@ from .ports import (
     ToolUseEnd,
     ToolUseStart,
 )
+from .system_prompt import build_turn_context
 
 logger = get_logger(__name__)
 
@@ -80,11 +84,26 @@ class RunComposeTurnUseCase:
         repo: ComposeSessionRepositoryPort,
         tools: list[ToolPort],
         system_prompt: str,
+        post_scheduler: PostSchedulerPort | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
+        """Wire the use case with its ports.
+
+        Args:
+            llm: Streaming model port.
+            repo: Session persistence.
+            tools: Tools the model may call.
+            system_prompt: Constant (cacheable) instructions.
+            post_scheduler: Source of the workspace's timezone and accounts for
+                the per-turn context; ``None`` leaves them out.
+            clock: Returns the current UTC time (injectable for tests).
+        """
         self._llm = llm
         self._repo = repo
         self._tools: dict[str, ToolPort] = {t.name: t for t in tools}
         self._system_prompt = system_prompt
+        self._post_scheduler = post_scheduler
+        self._clock = clock
 
     # -- public API ---------------------------------------------------------
 
@@ -146,6 +165,7 @@ class RunComposeTurnUseCase:
             session_id=session.id,
         )
         tool_schemas = self._build_tool_schemas()
+        context = await self._build_context(session, input_dto.workspace_id)
 
         try:
             async for event in self._drive_until_stop(
@@ -153,6 +173,7 @@ class RunComposeTurnUseCase:
                 ctx=ctx,
                 tool_schemas=tool_schemas,
                 user_message=input_dto.message,
+                context=context,
             ):
                 yield event
         except LLMUpstreamError as exc:
@@ -190,6 +211,7 @@ class RunComposeTurnUseCase:
         ctx: ToolContext,
         tool_schemas: list[dict[str, Any]],
         user_message: str,
+        context: str,
     ) -> AsyncIterator[dict[str, Any]]:
         """Drive the LLM/tool-use loop, yielding AG-UI events as we go.
 
@@ -204,6 +226,7 @@ class RunComposeTurnUseCase:
             user_message=user_message,
             tools=tool_schemas,
             system_prompt=self._system_prompt,
+            context=context,
         )
 
         assistant_message_id: str | None = None
@@ -237,6 +260,8 @@ class RunComposeTurnUseCase:
                 elif isinstance(ev, ToolUseEnd):
                     result = await self._invoke_tool(ev, ctx)
                     pending_tool_results.append(result)
+                    if result.scheduled_post is not None:
+                        await self._remember_scheduled_post(session, result.scheduled_post)
                     if result.component is not None:
                         comp = result.component
                         session.mount_component(comp["id"], comp["type"], comp.get("props", {}))
@@ -271,6 +296,7 @@ class RunComposeTurnUseCase:
                     tool_results=pending_tool_results,
                     tools=tool_schemas,
                     system_prompt=self._system_prompt,
+                    context=context,
                 )
                 pending_tool_results = []
                 stop_reason = None
@@ -278,6 +304,43 @@ class RunComposeTurnUseCase:
 
             # No more tool_use → turn is complete.
             break
+
+    async def _build_context(self, session: ComposeSession, workspace_id: UUID | None) -> str:
+        """Render this turn's context; account lookup failures degrade, never fail."""
+        posting: PostingContextSummary | None = None
+        if self._post_scheduler is not None and workspace_id is not None:
+            try:
+                posting = await self._post_scheduler.get_posting_context(workspace_id)
+            except Exception as exc:  # noqa: BLE001 — context is best-effort
+                logger.warning(
+                    "compose.turn.posting_context_failed",
+                    session_id=session.id,
+                    workspace_id=str(workspace_id),
+                    user_id=str(session.user_id),
+                    error=str(exc),
+                )
+        return build_turn_context(self._clock(), posting, session)
+
+    async def _remember_scheduled_post(
+        self, session: ComposeSession, record: ScheduledPostRecord
+    ) -> None:
+        """Record a scheduled post and save the session right away.
+
+        The turn-end save is skipped if the client disconnects, and a later
+        turn must still know this post exists so it isn't scheduled twice.
+        """
+        session.record_scheduled_post(record)
+        try:
+            await self._repo.save(session)
+        except Exception as exc:  # noqa: BLE001 — the post itself is already saved
+            logger.warning(
+                "compose.turn.scheduled_post_save_failed",
+                session_id=session.id,
+                workspace_id=str(session.workspace_id),
+                user_id=str(session.user_id),
+                post_id=record.post_id,
+                error=str(exc),
+            )
 
     async def _invoke_tool(self, ev: ToolUseEnd, ctx: ToolContext) -> ToolResult:
         """Look up and run a tool by name. Raises if the tool is unknown."""

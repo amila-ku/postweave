@@ -15,12 +15,17 @@ from redis.asyncio import Redis
 
 from core.config import settings
 from core.redis_client import get_redis
+from modules.posts.frameworks.dependencies import (
+    build_create_and_schedule_post_use_case,
+    build_get_posting_context_use_case,
+)
 
 from ..interface_adapters.anthropic_llm import AnthropicLLM
 from ..interface_adapters.redis_session_repository import (
     RedisComposeSessionRepository,
 )
 from ..interface_adapters.tools import (
+    PostsModulePostSchedulerBridge,
     PreviewPostTool,
     RenderMediaPickerTool,
     RenderPlatformPickerTool,
@@ -33,8 +38,6 @@ from ..use_cases.ports import (
     ComposeSessionRepositoryPort,
     LLMPort,
     PostSchedulerPort,
-    SchedulePostBridgeInput,
-    SchedulePostBridgeOutput,
     ToolPort,
 )
 from ..use_cases.run_compose_turn import RunComposeTurnUseCase
@@ -77,36 +80,17 @@ def get_llm() -> LLMPort:
 # ---------------------------------------------------------------------------
 
 
-class _NoopPostSchedulerBridge(PostSchedulerPort):
-    """Phase 2 placeholder until the posts module exposes a DI entrypoint.
+def get_post_scheduler_bridge(redis: Redis = Depends(get_redis)) -> PostSchedulerPort:
+    """Return the bridge to the posts module.
 
-    Returns a synthetic ``SchedulePostBridgeOutput`` so the compose flow
-    can be exercised end-to-end without the posts subsystem being live.
-    The real DI wiring will replace this with
-    :class:`PostsModulePostSchedulerBridge`.
+    The posts use cases open their own transaction per call rather than using
+    the request's DB session: compose tools run while the SSE response is
+    streaming, after FastAPI has closed request-scoped dependencies.
     """
-
-    async def create_and_schedule(
-        self, input_dto: SchedulePostBridgeInput
-    ) -> SchedulePostBridgeOutput:
-        """Return a synthetic confirmation without persisting anything."""
-        return SchedulePostBridgeOutput(
-            post_ids=[],
-            scheduled_at=input_dto.scheduled_at,
-            platforms=list(input_dto.platforms),
-        )
-
-
-def get_post_scheduler_bridge() -> PostSchedulerPort:
-    """Return a :class:`PostSchedulerPort`.
-
-    This wiring is intentionally a no-op default in Phase 2: the bridge
-    needs the posts module's create+schedule use cases plus a channel
-    resolver, none of which are exposed yet. When the posts module ships
-    its router + DI, this function will be updated to inject the concrete
-    use cases — the rest of the compose module needs no changes.
-    """
-    return _NoopPostSchedulerBridge()
+    return PostsModulePostSchedulerBridge(
+        create_and_schedule=build_create_and_schedule_post_use_case(redis),
+        posting_context=build_get_posting_context_use_case(),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -142,6 +126,7 @@ def get_run_compose_turn_use_case(
     llm: LLMPort = Depends(get_llm),
     repo: ComposeSessionRepositoryPort = Depends(get_compose_session_repository),
     tools: list[ToolPort] = Depends(get_tools),
+    post_scheduler: PostSchedulerPort = Depends(get_post_scheduler_bridge),
 ) -> RunComposeTurnUseCase:
     """Return a configured :class:`RunComposeTurnUseCase`."""
     return RunComposeTurnUseCase(
@@ -149,6 +134,7 @@ def get_run_compose_turn_use_case(
         repo=repo,
         tools=tools,
         system_prompt=COMPOSE_SYSTEM_PROMPT,
+        post_scheduler=post_scheduler,
     )
 
 

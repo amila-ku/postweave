@@ -82,9 +82,9 @@ class HandleComponentEventUseCase:
                 session_id=session.id, accepted=False, follow_up_message=None
             )
 
-        # Merge the payload into the component's props — payload is the
-        # authoritative shape the frontend emits (validated client-side).
-        merged_props: dict[str, Any] = {**current.get("props", {}), **input_dto.payload}
+        merged_props = _apply_event(
+            current.get("type"), current.get("props", {}), input_dto.event, input_dto.payload
+        )
         session.update_component_props(input_dto.component_id, merged_props)
         await self._repo.save(session)
 
@@ -94,3 +94,40 @@ class HandleComponentEventUseCase:
             accepted=True,
             follow_up_message=follow_up,
         )
+
+
+def _apply_event(
+    component_type: str | None,
+    props: dict[str, Any],
+    event: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Return the component's props after ``event``.
+
+    Most events carry the component's new state, so the payload is merged
+    in. ``MediaPicker`` events are not state snapshots: ``media_uploaded``
+    carries one asset and ``media_selected`` the full selection. They are
+    folded into ``selected_ids`` (the card's own prop), the single list the
+    agent reads as "media the user picked".
+    """
+    if component_type != "MediaPicker" or event not in ("media_selected", "media_uploaded"):
+        return {**props, **payload}
+
+    updated = dict(props)
+    selected = [s for s in props.get("selected_ids") or [] if isinstance(s, str)]
+    if event == "media_selected":
+        ids = payload.get("ids")
+        selected = [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else selected
+    else:
+        asset_id = payload.get("id")
+        if isinstance(asset_id, str):
+            if asset_id not in selected:
+                selected.append(asset_id)
+            assets = [
+                a
+                for a in props.get("assets") or []
+                if isinstance(a, dict) and a.get("id") != asset_id
+            ]
+            updated["assets"] = [payload, *assets]
+    updated["selected_ids"] = list(dict.fromkeys(selected))
+    return updated

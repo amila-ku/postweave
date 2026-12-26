@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from .compose_session import ChatMessage, ChatRole, ComposeSession, SessionStatus
+from .compose_session import (
+    ChatMessage,
+    ChatRole,
+    ComposeSession,
+    ScheduledPostRecord,
+    SessionStatus,
+)
 from .exceptions import (
     LLMUpstreamError,
     SessionNotFoundError,
@@ -15,6 +21,7 @@ __all__ = [
     "ChatRole",
     "ComposeSession",
     "LLMUpstreamError",
+    "ScheduledPostRecord",
     "SessionNotFoundError",
     "SessionStatus",
     "ToolInvocationError",

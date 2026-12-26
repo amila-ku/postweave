@@ -11,20 +11,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from shared.timezones import resolve_zone
 
 from ...use_cases.ports import ToolContext, ToolPort, ToolResult
 from ._common import stable_component_id, summarise_for_llm
-
-
-def _resolve_zone(tz: str | None) -> ZoneInfo:
-    """Return a ZoneInfo for ``tz`` or fall back to UTC if invalid."""
-    if not tz:
-        return ZoneInfo("UTC")
-    try:
-        return ZoneInfo(tz)
-    except ZoneInfoNotFoundError:
-        return ZoneInfo("UTC")
 
 
 def _stub_slots(workspace_tz: str | None) -> list[dict[str, Any]]:
@@ -34,7 +25,7 @@ def _stub_slots(workspace_tz: str | None) -> list[dict[str, Any]]:
     the wire payload, mirroring how the real analytics call will work.
     """
     # TODO(#compose-analytics): replace stubs with analytics-backed ranking.
-    zone = _resolve_zone(workspace_tz)
+    zone = resolve_zone(workspace_tz)
     now_local = datetime.now(zone)
     today = now_local.replace(hour=10, minute=0, second=0, microsecond=0)
     if today <= now_local:

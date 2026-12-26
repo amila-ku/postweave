@@ -1,29 +1,31 @@
 """Bridge adapter from compose → posts module — Layer 3.
 
-This is the only file in the compose module that imports from another
-module. It implements :class:`PostSchedulerPort` so the rest of the
-compose code can stay decoupled from `modules.posts`.
-
-We deliberately import the posts use cases (Layer 2 → Layer 2) rather
-than the posts ORM or repositories — those stay encapsulated inside
-their owning module.
+This is the only compose file outside the DI wiring
+(``frameworks/dependencies.py``) that imports from another module. It implements :class:`PostSchedulerPort` by calling the posts
+module's use cases, so the rest of compose stays decoupled from
+``modules.posts``. Posts errors (``DomainError`` subclasses with user-safe
+``detail``) pass through unchanged.
 """
 
 from __future__ import annotations
 
+import asyncio
+import functools
 from uuid import UUID
 
+from core.exceptions import ValidationError
 from core.telemetry import get_logger
-from modules.posts.use_cases.create_post import (
-    CreatePostInput,
-    CreatePostUseCase,
+from modules.posts.entities.channel_targeting import TargetChannel
+from modules.posts.use_cases.create_and_schedule_post import (
+    CreateAndSchedulePostInput,
+    CreateAndSchedulePostOutput,
+    CreateAndSchedulePostUseCase,
 )
-from modules.posts.use_cases.schedule_post import (
-    SchedulePostInput,
-    SchedulePostUseCase,
-)
+from modules.posts.use_cases.get_posting_context import GetPostingContextUseCase
 
 from ...use_cases.ports import (
+    ChannelSummary,
+    PostingContextSummary,
     PostSchedulerPort,
     SchedulePostBridgeInput,
     SchedulePostBridgeOutput,
@@ -31,96 +33,115 @@ from ...use_cases.ports import (
 
 logger = get_logger(__name__)
 
+# Scheduling tasks still running after their caller went away (client
+# disconnected). asyncio only keeps weak references to tasks.
+_in_flight: set[asyncio.Task[CreateAndSchedulePostOutput]] = set()
+
+
+def _log_orphaned_outcome(
+    task: asyncio.Task[CreateAndSchedulePostOutput], *, workspace_id: str, user_id: str
+) -> None:
+    """Log how a scheduling task ended after its caller was cancelled."""
+    log = logger.bind(workspace_id=workspace_id, user_id=user_id)
+    if task.cancelled():
+        log.warning("compose.bridge.orphaned_schedule_cancelled")
+    elif (exc := task.exception()) is not None:
+        log.warning("compose.bridge.orphaned_schedule_failed", error_type=type(exc).__name__)
+    else:
+        log.info("compose.bridge.orphaned_schedule_saved", post_id=str(task.result().post_id))
+
+
+def _uuids(values: list[str], field: str) -> list[UUID]:
+    """Parse ids sent by the model.
+
+    Raises:
+        ValidationError: Naming the field and the bad value.
+    """
+    parsed: list[UUID] = []
+    for value in values:
+        try:
+            parsed.append(UUID(value))
+        except ValueError as exc:
+            raise ValidationError(f"{field} contains an invalid id: {value!r}.") from exc
+    return parsed
+
+
+def _summary(channel: TargetChannel) -> ChannelSummary:
+    return ChannelSummary(
+        id=str(channel.id),
+        platform=channel.platform,
+        name=channel.name,
+        is_active=channel.is_active,
+    )
+
 
 class PostsModulePostSchedulerBridge(PostSchedulerPort):
-    """Concrete bridge to the posts module's create+schedule use cases.
+    """Concrete bridge to the posts module.
 
     Args:
-        create_post_uc: The posts module's create use case.
-        schedule_post_uc: The posts module's schedule use case.
-        channel_resolver: Async function that resolves a list of platform
-            names to the corresponding workspace ``channel_id`` UUIDs. The
-            compose module does not know about channels; the dependencies
-            layer wires in a resolver backed by the workspaces/channels
-            module.
+        create_and_schedule: Use case that creates and schedules atomically.
+        posting_context: Use case returning a workspace's timezone and accounts.
     """
 
     def __init__(
         self,
-        create_post_uc: CreatePostUseCase,
-        schedule_post_uc: SchedulePostUseCase,
-        channel_resolver: "ChannelResolver",
+        create_and_schedule: CreateAndSchedulePostUseCase,
+        posting_context: GetPostingContextUseCase,
     ) -> None:
-        """Wire the bridge with both use cases and a channel resolver."""
-        self._create = create_post_uc
-        self._schedule = schedule_post_uc
-        self._resolver = channel_resolver
+        """Wire the bridge with the posts use cases."""
+        self._create_and_schedule = create_and_schedule
+        self._posting_context = posting_context
 
     async def create_and_schedule(
         self, input_dto: SchedulePostBridgeInput
     ) -> SchedulePostBridgeOutput:
-        """Create a DRAFT post and immediately schedule it across platforms."""
-        # Build per-platform content as the posts module expects.
-        content_by_platform: dict[str, dict[str, object]] = {
-            platform: {
-                "text": input_dto.content,
-                "media_asset_ids": list(input_dto.media_asset_ids),
-            }
-            for platform in input_dto.platforms
-        }
+        """Create and schedule the post; finishes even if the client disconnects.
 
-        channel_ids = await self._resolver.resolve(
+        The work runs in its own task behind :func:`asyncio.shield`: if the SSE
+        stream is cancelled mid-call, the transaction and the idempotency
+        record still complete, so a retry finds the post instead of making a
+        second one.
+        """
+        use_case_input = CreateAndSchedulePostInput(
             workspace_id=input_dto.workspace_id,
-            platforms=input_dto.platforms,
-        )
-
-        create_output = await self._create.execute(
-            CreatePostInput(
-                workspace_id=input_dto.workspace_id,
-                created_by=input_dto.user_id,
-                content=content_by_platform,
-                target_channel_ids=channel_ids,
-            )
-        )
-
-        schedule_output = await self._schedule.execute(
-            SchedulePostInput(
-                post_id=create_output.post_id,
-                scheduled_at_utc=input_dto.scheduled_at,
-                user_timezone="UTC",
-                target_channel_ids=channel_ids,
-            )
-        )
-
-        return SchedulePostBridgeOutput(
-            post_ids=[str(create_output.post_id)],
-            scheduled_at=schedule_output.scheduled_at_utc,
+            created_by=input_dto.user_id,
             platforms=list(input_dto.platforms),
+            text=input_dto.content,
+            scheduled_at=input_dto.scheduled_at,
+            platform_overrides=dict(input_dto.platform_overrides),
+            channel_ids=_uuids(input_dto.channel_ids, "channel_ids"),
+            media_ids=_uuids(input_dto.media_asset_ids, "media_asset_ids"),
+            idempotency_scope=input_dto.session_id,
+            source="compose",
+        )
+        task = asyncio.ensure_future(self._create_and_schedule.execute(use_case_input))
+        _in_flight.add(task)
+        task.add_done_callback(_in_flight.discard)
+        try:
+            out = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # Nobody will see the outcome now; record it in the logs instead.
+            task.add_done_callback(
+                functools.partial(
+                    _log_orphaned_outcome,
+                    workspace_id=str(input_dto.workspace_id),
+                    user_id=str(input_dto.user_id),
+                )
+            )
+            raise
+        return SchedulePostBridgeOutput(
+            post_id=str(out.post_id),
+            scheduled_at=out.scheduled_at_utc,
+            user_timezone=out.user_timezone,
+            platforms=list(out.platforms),
+            channels=[_summary(c) for c in out.channels],
+            already_existed=out.replayed,
         )
 
-
-class ChannelResolver:
-    """Minimal async resolver that maps platform names to channel ids.
-
-    Implementations live alongside the bridge (here) rather than inside the
-    use cases layer because they must reach into the channels module's
-    repositories — a Layer-3 concern.
-
-    The default implementation provided here is a no-op that returns an
-    empty list; the real implementation is selected in
-    `frameworks/dependencies.py` and may consult the channels module.
-    """
-
-    async def resolve(self, *, workspace_id: UUID, platforms: list[str]) -> list[UUID]:
-        """Return channel UUIDs for the given platforms in this workspace."""
-        # The default resolver returns an empty list — this will cause the
-        # posts schedule use case to raise NoChannelsSelectedError which is
-        # then surfaced as a tool error to the LLM. The DI layer overrides
-        # this with a real implementation once the channels module exposes
-        # its lookup API.
-        logger.warning(
-            "compose.bridge.channel_resolver.noop",
-            workspace_id=str(workspace_id),
-            platforms=platforms,
+    async def get_posting_context(self, workspace_id: UUID) -> PostingContextSummary:
+        """Return the workspace's timezone and accounts."""
+        ctx = await self._posting_context.execute(workspace_id)
+        return PostingContextSummary(
+            timezone=ctx.timezone,
+            channels=[_summary(c) for c in ctx.channels],
         )
-        return []

@@ -4,17 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from shared.platforms import PLATFORM_CHAR_LIMITS
+
 from ...use_cases.ports import ToolContext, ToolPort, ToolResult
 from ._common import stable_component_id, summarise_for_llm
-
-# Per-platform character limits. Stored here (not in the LLM context) so the
-# model can request "the canonical limits" and we always emit the same map.
-_CANONICAL_CHAR_LIMITS: dict[str, int] = {
-    "instagram": 2200,
-    "facebook": 63206,
-    "tiktok": 2200,
-    "twitter": 280,
-}
 
 
 class RenderPostComposerTool(ToolPort):
@@ -63,7 +56,7 @@ class RenderPostComposerTool(ToolPort):
         draft = args.get("draft", "")
         suggested_time = args.get("suggested_time")
         char_limits = args.get("char_limits") or {
-            p: _CANONICAL_CHAR_LIMITS[p] for p in platforms if p in _CANONICAL_CHAR_LIMITS
+            p: PLATFORM_CHAR_LIMITS[p] for p in platforms if p in PLATFORM_CHAR_LIMITS
         }
 
         component_id = stable_component_id("post-composer")

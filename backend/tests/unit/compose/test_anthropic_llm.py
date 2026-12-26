@@ -143,3 +143,28 @@ def test_max_tokens_comes_from_settings(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(dependencies.settings, "anthropic_max_tokens", 4096)
     llm = dependencies.get_llm()
     assert llm._max_tokens == 4096  # type: ignore[attr-defined]  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_turn_context_is_a_second_uncached_system_block() -> None:
+    """The constant prompt stays cached; the per-turn context follows it uncached."""
+    client = _FakeClient(_tool_use_turn(), _end_turn(), _end_turn())
+    llm = AnthropicLLM(client=client, model="claude-haiku-5-5")  # type: ignore[arg-type]
+
+    await _drain(llm.stream_turn(_session(), "hi", tools=[], system_prompt="S", context="CTX"))
+    result = ToolResult(
+        tool_use_id="tu-1", tool_name="preview_post", component=None, tool_result_content="ok"
+    )
+    await _drain(
+        llm.continue_with_tool_results(
+            _session(), [result], tools=[], system_prompt="S", context="CTX"
+        )
+    )
+    for call in client.calls[:2]:
+        assert call["system"] == [
+            {"type": "text", "text": "S", "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "CTX"},
+        ]
+
+    await _drain(llm.stream_turn(_session(), "hi", tools=[], system_prompt="S"))
+    assert len(client.calls[2]["system"]) == 1  # no empty context block

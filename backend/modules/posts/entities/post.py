@@ -106,7 +106,8 @@ class Post:
         now = datetime.now(UTC)
         if at_utc <= now:
             raise ScheduledTimeInPastError(
-                f"scheduled_at_utc ({at_utc.isoformat()}) must be in the future"
+                f"The scheduled time ({at_utc.isoformat(timespec='minutes')}) is in the past. "
+                "Choose a time in the future."
             )
 
         self.status = PostStatus.SCHEDULED

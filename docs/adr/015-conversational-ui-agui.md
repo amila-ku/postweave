@@ -56,7 +56,7 @@ User message
   → TOOL_CALL     → A2uiRegistry looks up type → mounts React component inline
   → STATE_DELTA   → fast-json-patch applied to component props
   → User action   → component emits event → POST back to agent (new turn)
-  → "Schedule"    → SchedulePostUseCase called
+  → "Schedule"    → CreateAndSchedulePostUseCase called
   → Calendar TanStack Query cache invalidated
 ```
 
@@ -120,7 +120,7 @@ modules/compose/
 - `render_post_composer(platforms, draft, suggested_time, char_limits)` → `PostComposer`
 - `suggest_time_slots(platform, workspace_id)` → queries analytics → `TimeSlotSuggestion`
 - `preview_post(platform, content, media_asset_ids)` → `PostPreview`
-- `schedule_post(post_data)` → calls `SchedulePostUseCase` → `ScheduleConfirmation`
+- `schedule_post(post_data)` → calls `CreateAndSchedulePostUseCase` → `ScheduleConfirmation`
 
 ### Frontend: Compose Session State (Zustand)
 
@@ -149,6 +149,15 @@ Session state lives in Zustand (client-side). Session messages are also persiste
 Frontend reconnects on disconnect with exponential backoff: 100ms → 200ms → 400ms. After 3 consecutive failures, display a `RUN_ERROR` state and re-enable the input bar. Do not attempt infinite reconnects.
 
 ---
+
+### Scheduling from the compose agent (added for #13)
+
+- **Rules live in the posts module.** `CreateAndSchedulePostUseCase` owns account selection (`entities/channel_targeting.py`), per-platform text limits and media rules (`entities/publish_rules.py`), and the transaction. Compose keeps a thin bridge, so the same rules can serve the HTTP API (#53).
+- **Own transaction per call.** FastAPI closes request-scoped dependencies before a streaming body runs, so tools can't use `get_db_session`. `PostingUnitOfWork.begin()` opens `core.db.session_scope()`: create, schedule and media linking commit together or not at all.
+- **Account selection.** One active account per requested platform is used automatically. Several mean the agent must ask and pass `channel_ids`. None, or only ones needing reconnect, fail the whole request; there is never a partial schedule. Instagram and TikTok require media.
+- **Idempotency.** Key = sha256(workspace, compose session, per-platform normalized text, channels, media, UTC time), stored in Redis (`posts:idem:*`: pending 60 s, done 24 h). An identical repeat returns the existing post. The bridge runs the use case under `asyncio.shield`, so a client disconnect can't stop it between commit and recording the key. Remaining gap: a process crash in that window allows one duplicate after 60 s, which a DB unique column would close.
+- **Per-turn context.** Chat history replays text only, so each turn sends a second, uncached system block (after the cached prompt) with the current time, workspace timezone, accounts, media picked in the session, and posts already scheduled. Scheduled posts are saved to the session immediately, not only at turn end.
+- **Errors.** Tools return a `DomainError`'s `detail` (written to be shown to users) and a generic message for anything else. Raw exception text never reaches the model.
 
 ## Design System Decisions (companion to this ADR)
 
@@ -181,7 +190,7 @@ COMPOSE_SESSION_TTL_HOURS=24    # Redis TTL for compose session message history
 - `A2uiRegistry.tsx` allowlist prevents agent from injecting arbitrary UI. Unknown types are logged and rejected.
 - Component events from the frontend are validated server-side against expected schemas before being passed to the LLM.
 - Session messages stored in Redis are scoped by `session_id` which is tied to the authenticated `user_id`.
-- The agent (LLM) never directly writes to the database. It calls `schedule_post()` which invokes `SchedulePostUseCase` through the normal CA port/adapter path.
+- The agent (LLM) never directly writes to the database. It calls `schedule_post()` which invokes `CreateAndSchedulePostUseCase` through the normal CA port/adapter path.
 
 ---
 
