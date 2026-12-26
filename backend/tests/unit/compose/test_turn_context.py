@@ -11,8 +11,16 @@ from modules.compose.interface_adapters.redis_session_repository import (
     _deserialise,
     _serialise,
 )
+from modules.compose.interface_adapters.tools import (
+    PreviewPostTool,
+    RenderMediaPickerTool,
+    RenderPlatformPickerTool,
+    RenderPostComposerTool,
+    SchedulePostTool,
+    SuggestTimeSlotsTool,
+)
 from modules.compose.use_cases.ports import ChannelSummary, PostingContextSummary
-from modules.compose.use_cases.system_prompt import build_turn_context
+from modules.compose.use_cases.system_prompt import COMPOSE_SYSTEM_PROMPT, build_turn_context
 
 NOW = datetime(2026, 12, 26, 15, 0, tzinfo=UTC)
 
@@ -87,3 +95,17 @@ def test_scheduled_posts_round_trip_and_old_sessions_load() -> None:
     legacy = json.loads(_serialise(_session()))
     del legacy["scheduled_posts"]
     assert _deserialise(json.dumps(legacy)).scheduled_posts == []
+
+
+def test_system_prompt_names_every_tool() -> None:
+    """A tool the prompt never mentions is only called by chance (e.g. the media picker)."""
+    tools = (
+        RenderPlatformPickerTool,
+        RenderPostComposerTool,
+        RenderMediaPickerTool,
+        SuggestTimeSlotsTool,
+        PreviewPostTool,
+        SchedulePostTool,
+    )
+    for tool in tools:
+        assert f"`{tool.name}`" in COMPOSE_SYSTEM_PROMPT, tool.name
