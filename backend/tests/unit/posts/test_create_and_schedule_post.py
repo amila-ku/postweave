@@ -208,8 +208,10 @@ class FakeIdempotency(IdempotencyStore):
         if self.values.get(key) == ("pending", token):
             del self.values[key]
 
-    async def forget(self, key: str) -> None:
-        self.values.pop(key, None)
+    async def forget(self, key: str, post_id: UUID) -> None:
+        value = self.values.get(key)
+        if value is not None and value[0] == "done" and value[1].post_id == post_id:
+            del self.values[key]
 
 
 # ---------------------------------------------------------------------------
@@ -465,3 +467,11 @@ async def test_metric_counted_once_and_not_on_replay(monkeypatch: pytest.MonkeyP
     await uc.execute(_input(scheduled_at=when))
     await uc.execute(_input(scheduled_at=when))
     assert calls == [(1, {"source": "compose"})]
+
+
+async def test_forget_of_a_stale_result_keeps_a_newer_claim() -> None:
+    idem = FakeIdempotency()
+    stale = uuid4()
+    idem.values["k"] = ("pending", "newer-claim")
+    await idem.forget("k", stale)
+    assert idem.values["k"] == ("pending", "newer-claim")

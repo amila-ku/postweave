@@ -45,6 +45,17 @@ end
 return 0
 """
 
+# Delete the key only if it still holds the finished result we looked at.
+_FORGET_SCRIPT = """
+local raw = redis.call('get', KEYS[1])
+if not raw then return 0 end
+local ok, data = pcall(cjson.decode, raw)
+if ok and data['state'] == 'done' and data['post_id'] == ARGV[1] then
+  return redis.call('del', KEYS[1])
+end
+return 0
+"""
+
 
 def _key(key: str) -> str:
     return f"{_KEY_PREFIX}{key}"
@@ -87,9 +98,9 @@ class RedisIdempotencyStore(IdempotencyStore):
         """Delete the claim on ``key`` if ``token`` still owns it."""
         await self._eval(_RELEASE_SCRIPT, key, token)
 
-    async def forget(self, key: str) -> None:
-        """Delete ``key`` unconditionally."""
-        await self._redis.delete(_key(key))
+    async def forget(self, key: str, post_id: UUID) -> None:
+        """Delete ``key`` if it still records ``post_id`` as its finished result."""
+        await self._eval(_FORGET_SCRIPT, key, str(post_id))
 
     async def _eval(self, script: str, key: str, *args: str) -> Any:
         """Run one of this module's constant Lua scripts against ``key``."""

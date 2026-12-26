@@ -20,6 +20,7 @@ from modules.posts.entities.publish_rules import (
     dedupe_ids,
     normalize_platforms,
     normalize_text,
+    weighted_length,
 )
 
 
@@ -87,3 +88,27 @@ def test_check_media_treats_foreign_like_missing_and_flags_not_ready() -> None:
     detail = exc.value.detail
     assert f"not found in this workspace: {foreign}, {missing}" in detail
     assert f"still processing or failed to upload: {pending}" in detail
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("hello", 5),
+        ("see https://example.com/a", 4 + 23),  # short URL counts 23
+        ("x " + "https://e.co/" + "a" * 40, 2 + 53),  # long URL counts in full
+        ("日本", 4),  # CJK counts 2
+        ("🎉", 2),
+    ],
+)
+def test_weighted_length_for_x(text: str, expected: int) -> None:
+    assert weighted_length("twitter", text) == expected
+
+
+def test_weighted_length_other_platforms_count_code_points() -> None:
+    assert weighted_length("facebook", "日本 https://e.co") == len("日本 https://e.co")
+
+
+def test_x_limit_uses_weighted_length() -> None:
+    with pytest.raises(ContentTooLongError, match="X is 282"):
+        build_platform_texts(["twitter"], "日" * 141, {})
+    assert build_platform_texts(["twitter"], "日" * 140, {})["twitter"] == "日" * 140

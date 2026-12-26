@@ -202,5 +202,9 @@ class IdempotencyStore(ABC):
         """Drop the claim on ``key`` if ``token`` still owns it."""
 
     @abstractmethod
-    async def forget(self, key: str) -> None:
-        """Delete ``key`` whatever it holds (used when its post no longer exists)."""
+    async def forget(self, key: str, post_id: UUID) -> None:
+        """Delete ``key`` only if it still records ``post_id`` (used when that post is gone).
+
+        A concurrent call may already have replaced the stale result with its
+        own claim; that claim must survive.
+        """

@@ -73,7 +73,11 @@ async def test_complete_and_release_use_token_checked_scripts() -> None:
     assert redis.eval.call_args.args[1:] == (1, "posts:idem:k", "tok")
 
 
-async def test_forget_deletes_key() -> None:
+async def test_forget_only_deletes_the_observed_result() -> None:
     redis = AsyncMock()
-    await RedisIdempotencyStore(redis).forget("k")
-    redis.delete.assert_awaited_once_with("posts:idem:k")
+    post_id = uuid4()
+    await RedisIdempotencyStore(redis).forget("k", post_id)
+    redis.delete.assert_not_awaited()
+    script, numkeys, key, arg = redis.eval.await_args.args
+    assert "'done'" in script and numkeys == 1
+    assert (key, arg) == ("posts:idem:k", str(post_id))

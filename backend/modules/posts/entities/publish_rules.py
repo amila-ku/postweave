@@ -6,6 +6,7 @@ platforms. They hold no I/O; callers pass in what they looked up.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 from uuid import UUID
@@ -22,6 +23,36 @@ from .exceptions import (
 
 MEDIA_REQUIRED_PLATFORMS: frozenset[str] = frozenset({"instagram", "tiktok"})
 """Platforms that reject posts without at least one image or video."""
+
+
+# X counts each URL as 23 characters and anything outside these code point
+# ranges (most emoji, CJK) as 2 — the published twitter-text v3 rules.
+_X_URL_LENGTH = 23
+_X_URL = re.compile(r"https?://\S+", re.IGNORECASE)
+_X_LIGHT_RANGES = ((0, 4351), (8192, 8205), (8208, 8223), (8242, 8247))
+
+
+def _x_weight(char: str) -> int:
+    code = ord(char)
+    return 1 if any(lo <= code <= hi for lo, hi in _X_LIGHT_RANGES) else 2
+
+
+def weighted_length(platform: str, text: str) -> int:
+    """Return ``text``'s length as ``platform`` counts it against its limit.
+
+    For X this follows its weighting, erring long: a URL counts as at least 23,
+    and every emoji code point counts 2 even where X would count the sequence
+    as 2 overall. Other platforms count code points.
+    """
+    if platform != "twitter":
+        return len(text)
+    total = 0
+    pos = 0
+    for match in _X_URL.finditer(text):
+        total += sum(_x_weight(c) for c in text[pos : match.start()])
+        total += max(_X_URL_LENGTH, len(match.group()))
+        pos = match.end()
+    return total + sum(_x_weight(c) for c in text[pos:])
 
 
 @dataclass(frozen=True)
@@ -88,8 +119,9 @@ def build_platform_texts(
         if not final:
             raise EmptyContentError(f"The {label(platform)} post has no text.")
         limit = PLATFORM_CHAR_LIMITS[platform]
-        if len(final) > limit:
-            too_long.append(f"{label(platform)} is {len(final)} characters (limit {limit})")
+        length = weighted_length(platform, final)
+        if length > limit:
+            too_long.append(f"{label(platform)} is {length} characters (limit {limit})")
         texts[platform] = final
     if too_long:
         raise ContentTooLongError("The text is too long: " + "; ".join(too_long) + ".")

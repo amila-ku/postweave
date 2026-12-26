@@ -193,7 +193,7 @@ class CreateAndSchedulePostUseCase:
                 and post.scheduled_at_utc is not None
             ):
                 return post
-            await self._idempotency.forget(key)
+            await self._idempotency.forget(key, reservation.existing.post_id)
             reservation = await self._idempotency.reserve(key)
         if reservation.token is None:
             raise DuplicateRequestInProgressError(
