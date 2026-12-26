@@ -1,6 +1,6 @@
 'use client';
 
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
 
@@ -10,10 +10,6 @@ import { ApiError } from '@/lib/api';
 import { PLATFORMS, type Platform, PLATFORM_LABELS } from '@/types/platform';
 
 type CallbackStatus = 'pending' | 'success' | 'error';
-
-interface CallbackPageProps {
-  params: { platform: string };
-}
 
 function isPlatform(value: string): value is Platform {
   return (PLATFORMS as readonly string[]).includes(value);
@@ -26,9 +22,9 @@ function isPlatform(value: string): value is Platform {
  * `/channels/{platform}/callback` endpoint, then surfaces success or
  * failure before routing back to /channels.
  */
-export default function OAuthCallbackPage({
-  params,
-}: CallbackPageProps): JSX.Element {
+export default function OAuthCallbackPage(): JSX.Element {
+  // Route params are a Promise in Next 16 page props; read them with the hook.
+  const params = useParams<{ platform: string }>();
   const router = useRouter();
   const search = useSearchParams();
   const rawPlatform = params.platform;
@@ -40,6 +36,16 @@ export default function OAuthCallbackPage({
   const [status, setStatus] = useState<CallbackStatus>('pending');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const exchanged = useRef(false);
+  // Tracks whether the page is still on screen. A per-run "cancelled" flag
+  // breaks under React's dev double mount: the first run is cancelled, the
+  // second is skipped by the guard above, and the result is dropped.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isKnownPlatform) {
@@ -65,16 +71,15 @@ export default function OAuthCallbackPage({
 
     if (exchanged.current) return;
     exchanged.current = true;
-    let cancelled = false;
     (async () => {
       try {
         await completeOAuthCallback(rawPlatform, code, state);
-        if (!cancelled) {
+        if (mounted.current) {
           setStatus('success');
           window.setTimeout(() => router.push('/channels'), 1200);
         }
       } catch (err) {
-        if (cancelled) return;
+        if (!mounted.current) return;
         const message =
           err instanceof ApiError
             ? err.problem.detail || err.problem.title
@@ -85,9 +90,6 @@ export default function OAuthCallbackPage({
         setErrorMessage(message);
       }
     })();
-    return () => {
-      cancelled = true;
-    };
   }, [isKnownPlatform, rawPlatform, router, search]);
 
   return (

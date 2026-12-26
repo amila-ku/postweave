@@ -1,6 +1,6 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 
@@ -8,10 +8,6 @@ import { Button } from '@/components/ui/button';
 import { useConnectChannel } from '@/hooks/use-channels';
 import { ApiError } from '@/lib/api';
 import { PLATFORMS, PLATFORM_LABELS, type Platform } from '@/types/platform';
-
-interface ConnectPageProps {
-  params: { platform: string };
-}
 
 /**
  * Per-platform OAuth initiation page. Shows a "Connecting to X…" state,
@@ -22,9 +18,9 @@ function isPlatform(value: string): value is Platform {
   return (PLATFORMS as readonly string[]).includes(value);
 }
 
-export default function ConnectChannelPage({
-  params,
-}: ConnectPageProps): JSX.Element {
+export default function ConnectChannelPage(): JSX.Element {
+  // Route params are a Promise in Next 16 page props; read them with the hook.
+  const params = useParams<{ platform: string }>();
   const router = useRouter();
   const rawPlatform = params.platform;
   const known = isPlatform(rawPlatform);
@@ -33,6 +29,16 @@ export default function ConnectChannelPage({
   const connect = useConnectChannel();
   const [error, setError] = useState<string | null>(null);
   const fired = useRef(false);
+  // Tracks whether the page is still on screen. A per-run "cancelled" flag
+  // breaks under React's dev double mount: the first run is cancelled, the
+  // second is skipped by the guard above, and the result is dropped.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!known) {
@@ -41,14 +47,13 @@ export default function ConnectChannelPage({
     }
     if (fired.current) return;
     fired.current = true;
-    let cancelled = false;
     connect.mutate(rawPlatform, {
       onSuccess: (data) => {
-        if (cancelled) return;
+        if (!mounted.current) return;
         window.location.href = data.authorize_url;
       },
       onError: (err) => {
-        if (cancelled) return;
+        if (!mounted.current) return;
         const message =
           err instanceof ApiError
             ? err.problem.detail || err.problem.title
@@ -56,9 +61,6 @@ export default function ConnectChannelPage({
         setError(message);
       },
     });
-    return () => {
-      cancelled = true;
-    };
     // We deliberately fire the mutation exactly once on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [known, rawPlatform]);

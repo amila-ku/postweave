@@ -1,6 +1,6 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 
@@ -8,10 +8,6 @@ import { Button } from '@/components/ui/button';
 import { useSyncChannel } from '@/hooks/use-channels';
 import { ApiError } from '@/lib/api';
 import { PLATFORMS, PLATFORM_LABELS, type Platform } from '@/types/platform';
-
-interface ReturnPageProps {
-  params: { platform: string };
-}
 
 /** Post for Me platform names → our platform literals. */
 const POSTFORME_TO_PLATFORM: Record<string, Platform> = {
@@ -52,14 +48,24 @@ function providerErrorMessage(raw: string | null, label: string): string {
  * We never trust `accountIds` from the URL: the backend sync lists only
  * accounts Post for Me has tagged with the caller's workspace.
  */
-export default function ConnectReturnPage({
-  params,
-}: ReturnPageProps): JSX.Element {
+export default function ConnectReturnPage(): JSX.Element {
+  // Route params are a Promise in Next 16 page props; read them with the hook.
+  const params = useParams<{ platform: string }>();
   const router = useRouter();
   const sync = useSyncChannel();
   const [error, setError] = useState<string | null>(null);
   const [label, setLabel] = useState<string>('account');
   const fired = useRef(false);
+  // Tracks whether the page is still on screen. A per-run "cancelled" flag
+  // breaks under React's dev double mount: the first run is cancelled, the
+  // second is skipped by the guard above, and the result is dropped.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (fired.current) return;
@@ -92,11 +98,10 @@ export default function ConnectReturnPage({
       return;
     }
 
-    let cancelled = false;
     (async () => {
       try {
         const result = await sync.mutateAsync(platform);
-        if (cancelled) return;
+        if (!mounted.current) return;
         if (result.synced > 0) {
           router.push('/channels');
         } else {
@@ -105,13 +110,9 @@ export default function ConnectReturnPage({
           );
         }
       } catch (err) {
-        if (!cancelled) setError(errorMessage(err));
+        if (mounted.current) setError(errorMessage(err));
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
     // Run exactly once on mount: the query string is consumed above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
