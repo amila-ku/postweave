@@ -75,7 +75,8 @@ class HandleComponentEventUseCase:
                 "compose.event.unknown_component",
                 session_id=input_dto.session_id,
                 component_id=input_dto.component_id,
-                event=input_dto.event,
+                # Not `event=`: structlog's first parameter is named `event`.
+                component_event=input_dto.event,
             )
             await self._repo.save(session)
             return HandleComponentEventOutput(

@@ -43,8 +43,9 @@ def _stub_slots(workspace_tz: str | None) -> list[dict[str, Any]]:
     return [
         {
             "label": label,
-            "iso_utc": dt.astimezone(UTC).isoformat(),
-            "score": score,
+            # Keys match TimeSlotSchema in TimeSlotSuggestion.tsx.
+            "iso": dt.astimezone(UTC).isoformat(),
+            "engagement_score": score,
         }
         for label, dt, score in slots
     ]

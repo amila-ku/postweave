@@ -62,3 +62,17 @@ async def test_given_char_limits_are_filtered_to_supported_integers() -> None:
         }
     )
     assert props["char_limits"] == {"twitter": 280}
+
+
+@pytest.mark.asyncio
+async def test_time_slots_use_the_keys_the_card_validates() -> None:
+    """``TimeSlotSuggestion.tsx`` requires ``label``, ``iso`` and ``engagement_score``."""
+    from modules.compose.interface_adapters.tools import SuggestTimeSlotsTool
+
+    result = await SuggestTimeSlotsTool().execute({"platform": "instagram"}, _ctx())
+    assert result.component is not None
+    slots = result.component["props"]["slots"]
+    assert len(slots) == 3
+    for slot in slots:
+        assert set(slot) == {"label", "iso", "engagement_score"}
+        assert 0 <= slot["engagement_score"] <= 1

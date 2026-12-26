@@ -144,3 +144,28 @@ async def test_other_components_still_merge_payload() -> None:
         "available": ["twitter"],
         "selected": ["twitter"],
     }
+
+
+@pytest.mark.asyncio
+async def test_event_for_a_component_not_yet_saved_is_ignored_not_crashed() -> None:
+    """A card can emit while its turn is still running, before the session is saved.
+
+    The unknown-component warning used to pass ``event=`` to structlog, which
+    collides with its message parameter and turned this into a 500.
+    """
+    user_id, workspace_id = uuid4(), uuid4()
+    session = ComposeSession(id="sess", user_id=user_id, workspace_id=workspace_id)
+    repo = FakeRepo()
+    await repo.save(session)
+    out = await HandleComponentEventUseCase(repo).execute(
+        HandleComponentEventInput(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            session_id="sess",
+            component_id="post-composer-new",
+            event="composer_updated",
+            payload={"draft": {"instagram": "hi"}},
+        )
+    )
+    assert out.accepted is False
+    assert out.follow_up_message is None
