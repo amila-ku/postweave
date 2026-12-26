@@ -6,6 +6,7 @@ import { AlertTriangle, Loader2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { useConnectChannel } from '@/hooks/use-channels';
+import { useIsMounted } from '@/hooks/use-is-mounted';
 import { ApiError } from '@/lib/api';
 import { PLATFORMS, PLATFORM_LABELS, type Platform } from '@/types/platform';
 
@@ -29,16 +30,7 @@ export default function ConnectChannelPage(): JSX.Element {
   const connect = useConnectChannel();
   const [error, setError] = useState<string | null>(null);
   const fired = useRef(false);
-  // Tracks whether the page is still on screen. A per-run "cancelled" flag
-  // breaks under React's dev double mount: the first run is cancelled, the
-  // second is skipped by the guard above, and the result is dropped.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const mounted = useIsMounted();
 
   useEffect(() => {
     if (!known) {

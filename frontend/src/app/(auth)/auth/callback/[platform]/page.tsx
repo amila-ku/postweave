@@ -6,6 +6,7 @@ import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { completeOAuthCallback } from '@/hooks/use-channels';
+import { useIsMounted } from '@/hooks/use-is-mounted';
 import { ApiError } from '@/lib/api';
 import { PLATFORMS, type Platform, PLATFORM_LABELS } from '@/types/platform';
 
@@ -36,16 +37,7 @@ export default function OAuthCallbackPage(): JSX.Element {
   const [status, setStatus] = useState<CallbackStatus>('pending');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const exchanged = useRef(false);
-  // Tracks whether the page is still on screen. A per-run "cancelled" flag
-  // breaks under React's dev double mount: the first run is cancelled, the
-  // second is skipped by the guard above, and the result is dropped.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const mounted = useIsMounted();
 
   useEffect(() => {
     if (!isKnownPlatform) {
@@ -90,7 +82,7 @@ export default function OAuthCallbackPage(): JSX.Element {
         setErrorMessage(message);
       }
     })();
-  }, [isKnownPlatform, rawPlatform, router, search]);
+  }, [isKnownPlatform, mounted, rawPlatform, router, search]);
 
   return (
     <div className="flex flex-col items-center gap-4 text-center">
