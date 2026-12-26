@@ -23,7 +23,8 @@ const platformNumberRecord = z
 export const PostComposerPropsSchema = z.object({
   platforms: z.array(z.enum(PLATFORMS)).default([...PLATFORMS]),
   draft: platformRecord,
-  suggested_time: z.string().optional(),
+  // The agent may send null when it has no time to suggest.
+  suggested_time: z.string().nullish(),
   char_limits: platformNumberRecord,
 });
 
