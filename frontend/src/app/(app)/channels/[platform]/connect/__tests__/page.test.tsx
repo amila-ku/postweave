@@ -25,7 +25,16 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/api', () => ({
   ApiError: class ApiError extends Error {
-    problem = { title: 'Connect failed', detail: 'Provider is down' };
+    readonly problem: {
+      type: string;
+      title: string;
+      status: number;
+      detail?: string;
+    };
+    constructor(problem: { type: string; title: string; status: number; detail?: string }) {
+      super(problem.detail || problem.title);
+      this.problem = problem;
+    }
   },
   api: {
     post: (path: string) => ({
@@ -71,7 +80,10 @@ describe('ConnectChannelPage', () => {
 
   afterEach(() => {
     cleanup();
-    Object.defineProperty(window, 'location', { configurable: true, value: realLocation });
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: realLocation,
+    });
   });
 
   it('starts the connect once and redirects to the authorize URL', async () => {
@@ -84,7 +96,20 @@ describe('ConnectChannelPage', () => {
   it('shows the API error when the connect fails', async () => {
     const { ApiError } = await import('@/lib/api');
     fake.reply = () =>
-      new Promise((_, reject) => setTimeout(() => reject(new ApiError('nope')), 0));
+      new Promise((_, reject) =>
+        setTimeout(
+          () =>
+            reject(
+              new ApiError({
+                type: 'about:blank',
+                title: 'Connect failed',
+                status: 502,
+                detail: 'Provider is down',
+              }),
+            ),
+          0,
+        ),
+      );
     renderPage();
 
     expect(await screen.findByText('Provider is down')).toBeInTheDocument();
