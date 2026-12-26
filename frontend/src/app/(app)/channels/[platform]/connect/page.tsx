@@ -1,17 +1,14 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { useConnectChannel } from '@/hooks/use-channels';
+import { useIsMounted } from '@/hooks/use-is-mounted';
 import { ApiError } from '@/lib/api';
 import { PLATFORMS, PLATFORM_LABELS, type Platform } from '@/types/platform';
-
-interface ConnectPageProps {
-  params: { platform: string };
-}
 
 /**
  * Per-platform OAuth initiation page. Shows a "Connecting to X…" state,
@@ -22,9 +19,9 @@ function isPlatform(value: string): value is Platform {
   return (PLATFORMS as readonly string[]).includes(value);
 }
 
-export default function ConnectChannelPage({
-  params,
-}: ConnectPageProps): JSX.Element {
+export default function ConnectChannelPage(): JSX.Element {
+  // Route params are a Promise in Next 16 page props; read them with the hook.
+  const params = useParams<{ platform: string }>();
   const router = useRouter();
   const rawPlatform = params.platform;
   const known = isPlatform(rawPlatform);
@@ -33,6 +30,7 @@ export default function ConnectChannelPage({
   const connect = useConnectChannel();
   const [error, setError] = useState<string | null>(null);
   const fired = useRef(false);
+  const mounted = useIsMounted();
 
   useEffect(() => {
     if (!known) {
@@ -41,24 +39,25 @@ export default function ConnectChannelPage({
     }
     if (fired.current) return;
     fired.current = true;
-    let cancelled = false;
-    connect.mutate(rawPlatform, {
-      onSuccess: (data) => {
-        if (cancelled) return;
+    // Await mutateAsync rather than passing callbacks to mutate(): those are
+    // dropped once the observer unsubscribes, which React's dev double mount
+    // does right after this run, so the redirect would never happen.
+    (async () => {
+      try {
+        const data = await connect.mutateAsync(rawPlatform);
+        if (!mounted.current) return;
         window.location.href = data.authorize_url;
-      },
-      onError: (err) => {
-        if (cancelled) return;
-        const message =
+      } catch (err) {
+        if (!mounted.current) return;
+        setError(
           err instanceof ApiError
             ? err.problem.detail || err.problem.title
-            : err.message;
-        setError(message);
-      },
-    });
-    return () => {
-      cancelled = true;
-    };
+            : err instanceof Error
+              ? err.message
+              : 'Could not start the connection.',
+        );
+      }
+    })();
     // We deliberately fire the mutation exactly once on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [known, rawPlatform]);
