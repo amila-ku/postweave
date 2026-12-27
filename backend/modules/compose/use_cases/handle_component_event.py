@@ -142,15 +142,13 @@ def _set_composer_time(session: ComposeSession, iso: Any) -> None:
     """Copy a picked time slot into the latest post composer's time.
 
     The agent reads the composer's ``scheduled_at`` as the post time, so a
-    slot click must update it, or the composer's older time would win. A
-    later edit in the composer overwrites it again: the latest choice wins.
+    slot click must update it, or the composer's older time would win. The
+    composer card only sends ``scheduled_at`` when the user changes its time
+    field, so a later text edit keeps the slot; a later time edit replaces it.
     """
     if not isinstance(iso, str) or not iso:
         return
-    composer_id = None
-    for component_id, record in session.mounted_components.items():
-        if record.get("type") == "PostComposer":
-            composer_id = component_id
+    composer_id = session.latest_component_id("PostComposer")
     if composer_id is not None:
         props = session.mounted_components[composer_id].get("props") or {}
         session.update_component_props(composer_id, {**props, "scheduled_at": iso})

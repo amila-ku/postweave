@@ -28,6 +28,23 @@ export const PostComposerPropsSchema = z.object({
   char_limits: platformNumberRecord,
 });
 
+/**
+ * Build the `composer_updated` payload.
+ *
+ * `scheduled_at` is included only when the time field differs from the last
+ * value sent (or the initial value). The backend keeps its stored time when
+ * the key is absent, so a time slot picked in another card survives later
+ * text edits. Clearing the field sends `null`.
+ */
+export function composerEventPayload(
+  drafts: Partial<Record<Platform, string>>,
+  scheduledAt: string,
+  lastSentTime: string,
+): { drafts: Partial<Record<Platform, string>>; scheduled_at?: string | null } {
+  if (scheduledAt === lastSentTime) return { drafts };
+  return { drafts, scheduled_at: scheduledAt || null };
+}
+
 export type PostComposerProps = z.infer<typeof PostComposerPropsSchema> & {
   onEvent?: AgUiCardEventHandler;
 };
@@ -103,15 +120,16 @@ export function PostComposer({
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
-  // Push debounced updates upstream.
+  // Push debounced updates upstream. The time is sent only when the user
+  // changed it, so a text edit can't overwrite a time picked elsewhere.
   const debounceRef = useRef<number | null>(null);
+  const lastSentTimeRef = useRef<string>(scheduledAt);
   useEffect(() => {
     if (debounceRef.current) window.clearTimeout(debounceRef.current);
     debounceRef.current = window.setTimeout(() => {
-      onEventRef.current?.('composer_updated', {
-        drafts,
-        scheduled_at: scheduledAt || null,
-      });
+      const payload = composerEventPayload(drafts, scheduledAt, lastSentTimeRef.current);
+      lastSentTimeRef.current = scheduledAt;
+      onEventRef.current?.('composer_updated', payload);
     }, 250);
     return () => {
       if (debounceRef.current) window.clearTimeout(debounceRef.current);

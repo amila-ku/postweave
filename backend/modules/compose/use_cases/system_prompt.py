@@ -25,7 +25,7 @@ COMPOSE_SYSTEM_PROMPT = (
     "(1) which platforms to target — call `render_platform_picker`; "
     "(2) draft the content — call `render_post_composer`; "
     "(3) attach media — call `render_media_picker`; "
-    "(4) timing — see the timing rule below; "
+    "(4) settle the timing (see the Timing rule below); "
     "(5) preview — call `preview_post`; "
     "(6) confirm + schedule — call `schedule_post`. "
     "Use the tools rather than describing what the UI would look like in plain text. "
@@ -42,12 +42,14 @@ COMPOSE_SYSTEM_PROMPT = (
     "ids of media the user picked as `media_asset_ids`.\n"
     "- Timing: if the user already gave a time, use it. Otherwise ask whether to "
     "publish now or schedule for later. Call `suggest_time_slots` only if they "
-    "choose later. For now, use a time two minutes from now.\n"
+    "choose later. If they choose now, use a time two minutes from now.\n"
     "- Interpret times the user gives in the workspace timezone unless they name "
     "another, and always pass `scheduled_at` with an explicit UTC offset.\n"
     "- The user can edit the text and time in the post composer, or pick a time "
     "slot. When the context block shows the composer's text or time, use those, "
-    "not your earlier draft.\n"
+    "not your earlier draft, unless the user's latest message asks for different "
+    "text or a different time (including publishing now): the newest instruction "
+    "wins.\n"
     "- Only call `schedule_post` after the user has confirmed the text, platforms "
     "and time, including when publishing now. Never say a post is scheduled "
     "unless `schedule_post` succeeded.\n"
@@ -98,10 +100,10 @@ def _composer_state(session: ComposeSession) -> tuple[dict[str, str], str | None
     ``scheduled_at``); before that, the agent's own ``draft`` and
     ``suggested_time`` stand. Texts are limited to the composer's platforms.
     """
-    composers = _props_of(session, "PostComposer")
-    if not composers:
+    composer_id = session.latest_component_id("PostComposer")
+    if composer_id is None:
         return {}, None
-    latest = composers[-1]
+    latest = session.mounted_components[composer_id].get("props") or {}
     platforms = [p for p in latest.get("platforms") or [] if p in SUPPORTED_PLATFORMS]
     raw = latest.get("drafts")
     if not isinstance(raw, dict):

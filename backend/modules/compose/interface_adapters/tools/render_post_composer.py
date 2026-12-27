@@ -60,9 +60,8 @@ class RenderPostComposerTool(ToolPort):
         dropped, given limits override the defaults, and a missing time is
         left out.
         """
-        platforms = list(
-            dict.fromkeys(p for p in (_platform(raw) for raw in args.get("platforms") or []) if p)
-        )
+        names = (_platform(raw) for raw in args.get("platforms") or [])
+        platforms = list(dict.fromkeys(name for name in names if name))
         if not platforms:
             return ToolResult(
                 tool_use_id="",
@@ -78,11 +77,12 @@ class RenderPostComposerTool(ToolPort):
         draft = args.get("draft")
         if isinstance(draft, str):
             draft = dict.fromkeys(platforms, draft)
+        default_limits = {p: PLATFORM_CHAR_LIMITS[p] for p in platforms}
+        given_limits = _pick(args.get("char_limits"), platforms, int)
         props: dict[str, Any] = {
             "platforms": platforms,
             "draft": _pick(draft, platforms, str),
-            "char_limits": {p: PLATFORM_CHAR_LIMITS[p] for p in platforms}
-            | _pick(args.get("char_limits"), platforms, int),
+            "char_limits": default_limits | given_limits,
         }
         suggested_time = args.get("suggested_time")
         if isinstance(suggested_time, str) and suggested_time:
