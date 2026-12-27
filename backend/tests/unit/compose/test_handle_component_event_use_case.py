@@ -169,3 +169,50 @@ async def test_event_for_a_component_not_yet_saved_is_ignored_not_crashed() -> N
     )
     assert out.accepted is False
     assert out.follow_up_message is None
+
+
+@pytest.mark.asyncio
+async def test_unknown_component_event_does_not_save_the_session() -> None:
+    """Saving an unchanged session could overwrite a concurrent turn's save."""
+    user_id, workspace_id = uuid4(), uuid4()
+    session = ComposeSession(id="sess", user_id=user_id, workspace_id=workspace_id)
+    repo = FakeRepo()
+    repo.store[session.id] = session
+    await HandleComponentEventUseCase(repo).execute(
+        HandleComponentEventInput(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            session_id="sess",
+            component_id="not-mounted",
+            event="composer_updated",
+            payload={},
+        )
+    )
+    assert repo.saves == []
+
+
+@pytest.mark.asyncio
+async def test_picked_time_slot_becomes_the_latest_composer_time() -> None:
+    """Otherwise the composer's older time would win when the agent schedules."""
+    user_id, workspace_id = uuid4(), uuid4()
+    session = ComposeSession(id="sess", user_id=user_id, workspace_id=workspace_id)
+    session.mount_component("pc-old", "PostComposer", {"platforms": ["twitter"]})
+    session.mount_component(
+        "pc-1", "PostComposer", {"platforms": ["instagram"], "scheduled_at": "2026-12-28T09:00"}
+    )
+    session.mount_component("ts-1", "TimeSlotSuggestion", {"slots": []})
+    repo = FakeRepo()
+    repo.store[session.id] = session
+    await HandleComponentEventUseCase(repo).execute(
+        HandleComponentEventInput(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            session_id="sess",
+            component_id="ts-1",
+            event="time_slot_selected",
+            payload={"iso": "2026-12-29T04:30:00+00:00"},
+        )
+    )
+    saved = repo.store["sess"].mounted_components
+    assert saved["pc-1"]["props"]["scheduled_at"] == "2026-12-29T04:30:00+00:00"
+    assert "scheduled_at" not in saved["pc-old"]["props"]

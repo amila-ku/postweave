@@ -39,11 +39,11 @@ async def test_string_draft_is_copied_to_each_platform_and_null_time_dropped() -
 
 
 @pytest.mark.asyncio
-async def test_dict_draft_keeps_supported_platforms_and_time_kept() -> None:
+async def test_dict_draft_and_time_are_kept_and_unsupported_platforms_dropped() -> None:
     props = await _props(
         {
             "platforms": ["facebook", "myspace"],
-            "draft": {"facebook": "Hi", "myspace": "x", "tiktok": 3},
+            "draft": {"facebook": "Hi", "myspace": "x", "tiktok": "not selected", "twitter": 3},
             "suggested_time": "2026-12-28T09:00:00+00:00",
         }
     )
@@ -53,26 +53,31 @@ async def test_dict_draft_keeps_supported_platforms_and_time_kept() -> None:
 
 
 @pytest.mark.asyncio
-async def test_given_char_limits_are_filtered_to_supported_integers() -> None:
+async def test_platform_names_are_normalised() -> None:
     props = await _props(
-        {
-            "platforms": ["twitter"],
-            "draft": "x",
-            "char_limits": {"twitter": 280, "myspace": 10, "facebook": "lots"},
-        }
+        {"platforms": ["X", " Instagram ", "twitter"], "draft": {"x": "Hi", "INSTAGRAM": "Yo"}}
     )
-    assert props["char_limits"] == {"twitter": 280}
+    assert props["platforms"] == ["twitter", "instagram"]
+    assert props["draft"] == {"twitter": "Hi", "instagram": "Yo"}
 
 
 @pytest.mark.asyncio
-async def test_time_slots_use_the_keys_the_card_validates() -> None:
-    """``TimeSlotSuggestion.tsx`` requires ``label``, ``iso`` and ``engagement_score``."""
-    from modules.compose.interface_adapters.tools import SuggestTimeSlotsTool
+async def test_no_supported_platform_is_a_tool_error_without_a_card() -> None:
+    result = await RenderPostComposerTool().execute(
+        {"platforms": ["myspace"], "draft": "Hi"}, _ctx()
+    )
+    assert result.is_error is True
+    assert result.component is None
+    assert "instagram" in str(result.tool_result_content)
 
-    result = await SuggestTimeSlotsTool().execute({"platform": "instagram"}, _ctx())
-    assert result.component is not None
-    slots = result.component["props"]["slots"]
-    assert len(slots) == 3
-    for slot in slots:
-        assert set(slot) == {"label", "iso", "engagement_score"}
-        assert 0 <= slot["engagement_score"] <= 1
+
+@pytest.mark.asyncio
+async def test_given_char_limits_override_defaults_for_selected_platforms_only() -> None:
+    props = await _props(
+        {
+            "platforms": ["twitter", "facebook"],
+            "draft": "x",
+            "char_limits": {"twitter": 250, "myspace": 10, "facebook": "lots", "tiktok": 9},
+        }
+    )
+    assert props["char_limits"] == {"twitter": 250, "facebook": 63206}

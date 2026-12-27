@@ -15,6 +15,7 @@ from uuid import UUID
 
 from core.telemetry import get_logger
 
+from ..entities.compose_session import ComposeSession
 from ..entities.exceptions import SessionNotFoundError
 from .ports import ComposeSessionRepositoryPort
 
@@ -78,7 +79,8 @@ class HandleComponentEventUseCase:
                 # Not `event=`: structlog's first parameter is named `event`.
                 component_event=input_dto.event,
             )
-            await self._repo.save(session)
+            # Nothing changed, so don't save: a save here could overwrite a
+            # turn's save that landed after this request read the session.
             return HandleComponentEventOutput(
                 session_id=session.id, accepted=False, follow_up_message=None
             )
@@ -87,6 +89,8 @@ class HandleComponentEventUseCase:
             current.get("type"), current.get("props", {}), input_dto.event, input_dto.payload
         )
         session.update_component_props(input_dto.component_id, merged_props)
+        if input_dto.event == "time_slot_selected":
+            _set_composer_time(session, input_dto.payload.get("iso"))
         await self._repo.save(session)
 
         follow_up = _FOLLOWUP_TRIGGERS.get(input_dto.event)
@@ -132,3 +136,21 @@ def _apply_event(
             updated["assets"] = [payload, *assets]
     updated["selected_ids"] = list(dict.fromkeys(selected))
     return updated
+
+
+def _set_composer_time(session: ComposeSession, iso: Any) -> None:
+    """Copy a picked time slot into the latest post composer's time.
+
+    The agent reads the composer's ``scheduled_at`` as the post time, so a
+    slot click must update it, or the composer's older time would win. A
+    later edit in the composer overwrites it again: the latest choice wins.
+    """
+    if not isinstance(iso, str) or not iso:
+        return
+    composer_id = None
+    for component_id, record in session.mounted_components.items():
+        if record.get("type") == "PostComposer":
+            composer_id = component_id
+    if composer_id is not None:
+        props = session.mounted_components[composer_id].get("props") or {}
+        session.update_component_props(composer_id, {**props, "scheduled_at": iso})

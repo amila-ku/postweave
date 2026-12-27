@@ -24,7 +24,7 @@ class RenderPostComposerTool(ToolPort):
         "properties": {
             "platforms": {
                 "type": "array",
-                "items": {"type": "string"},
+                "items": {"type": "string", "enum": list(SUPPORTED_PLATFORMS)},
                 "description": "Platforms selected from PlatformPicker.",
             },
             "draft": {
@@ -53,38 +53,46 @@ class RenderPostComposerTool(ToolPort):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         """Build the ``PostComposer`` component.
 
-        The model may send ``draft`` as one string or a per-platform dict, and
-        ``suggested_time`` as null. The card's schema (``PostComposer.tsx``)
-        takes a per-platform dict and an absent-or-string time, so normalise
-        here: the frontend refuses to render props that fail validation.
+        The card (``PostComposer.tsx``) validates its props with Zod and is not
+        shown if they fail, so the model's arguments are reshaped first:
+        platform names are normalised (``"X"`` -> ``twitter``), a string draft
+        is copied to every platform, entries for unselected platforms are
+        dropped, given limits override the defaults, and a missing time is
+        left out.
         """
-        platforms = [p for p in args.get("platforms") or [] if p in SUPPORTED_PLATFORMS]
-        draft = _per_platform_draft(args.get("draft"), platforms)
-        suggested_time = args.get("suggested_time")
-        raw_limits = args.get("char_limits")
-        char_limits = (
-            {
-                p: v
-                for p, v in raw_limits.items()
-                if p in SUPPORTED_PLATFORMS and isinstance(v, int) and not isinstance(v, bool)
-            }
-            if isinstance(raw_limits, dict) and raw_limits
-            else {p: PLATFORM_CHAR_LIMITS[p] for p in platforms}
+        platforms = list(
+            dict.fromkeys(p for p in (_platform(raw) for raw in args.get("platforms") or []) if p)
         )
+        if not platforms:
+            return ToolResult(
+                tool_use_id="",
+                tool_name=self.name,
+                component=None,
+                tool_result_content=(
+                    "No supported platform given. Use one or more of: "
+                    f"{', '.join(SUPPORTED_PLATFORMS)}."
+                ),
+                is_error=True,
+            )
 
-        component_id = stable_component_id("post-composer")
+        draft = args.get("draft")
+        if isinstance(draft, str):
+            draft = dict.fromkeys(platforms, draft)
         props: dict[str, Any] = {
             "platforms": platforms,
-            "draft": draft,
-            "char_limits": char_limits,
+            "draft": _pick(draft, platforms, str),
+            "char_limits": {p: PLATFORM_CHAR_LIMITS[p] for p in platforms}
+            | _pick(args.get("char_limits"), platforms, int),
         }
+        suggested_time = args.get("suggested_time")
         if isinstance(suggested_time, str) and suggested_time:
             props["suggested_time"] = suggested_time
+
         return ToolResult(
             tool_use_id="",
             tool_name=self.name,
             component={
-                "id": component_id,
+                "id": stable_component_id("post-composer"),
                 "type": "PostComposer",
                 "props": props,
             },
@@ -92,14 +100,29 @@ class RenderPostComposerTool(ToolPort):
         )
 
 
-def _per_platform_draft(draft: Any, platforms: list[str]) -> dict[str, str]:
-    """Return ``draft`` as ``{platform: text}`` for the selected platforms.
+_ALIASES = {"x": "twitter", "x/twitter": "twitter"}
 
-    A string is copied to every platform; a dict keeps only supported
-    platforms with string text; anything else becomes an empty draft.
+
+def _platform(raw: Any) -> str | None:
+    """Return the supported platform key for ``raw`` (``"X"`` -> ``twitter``), else None."""
+    if not isinstance(raw, str):
+        return None
+    key = raw.strip().lower()
+    key = _ALIASES.get(key, key)
+    return key if key in SUPPORTED_PLATFORMS else None
+
+
+def _pick[T](raw: Any, platforms: list[str], kind: type[T]) -> dict[str, T]:
+    """Keep the entries of ``raw`` for ``platforms`` whose value is exactly a ``kind``.
+
+    Keys are normalised like platform names. ``type(v) is kind`` also keeps
+    booleans out of integer limits.
     """
-    if isinstance(draft, str):
-        return dict.fromkeys(platforms, draft)
-    if isinstance(draft, dict):
-        return {p: t for p, t in draft.items() if p in SUPPORTED_PLATFORMS and isinstance(t, str)}
-    return {}
+    if not isinstance(raw, dict):
+        return {}
+    picked: dict[str, T] = {}
+    for key, value in raw.items():
+        platform = _platform(key)
+        if platform in platforms and type(value) is kind:
+            picked[platform] = value
+    return picked
