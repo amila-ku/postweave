@@ -41,6 +41,9 @@ COMPOSE_SYSTEM_PROMPT = (
     "schedule for later. If they already gave a time, use it and skip the question "
     "and the time slots. If they want to publish now, do not show time slots: call "
     "`schedule_post` with a time two minutes from now.\n"
+    "- The user can edit the text and time in the post composer. When the context "
+    "block shows the composer's current text or time, use those, not your earlier "
+    "draft.\n"
     "- Only call `schedule_post` after the user has confirmed the text, platforms "
     "and time. Never say a post is scheduled unless `schedule_post` succeeded.\n"
     "- If `schedule_post` says there are several accounts on a platform, ask the "
@@ -76,6 +79,29 @@ def _picked_media(session: ComposeSession) -> list[str]:
     return picked
 
 
+def _composer_state(session: ComposeSession) -> tuple[dict[str, str], str | None]:
+    """Return the latest post composer's current ``(texts, time)``.
+
+    The card's ``composer_updated`` event stores the user's edits as
+    ``drafts`` and ``scheduled_at``; before any edit, the agent's own
+    ``draft`` and ``suggested_time`` props stand.
+    """
+    latest: dict[str, object] | None = None
+    for record in session.mounted_components.values():
+        if record.get("type") == "PostComposer":
+            latest = record.get("props") or {}
+    if latest is None:
+        return {}, None
+    raw = latest.get("drafts") if isinstance(latest.get("drafts"), dict) else latest.get("draft")
+    texts = (
+        {p: t for p, t in raw.items() if isinstance(p, str) and isinstance(t, str)}
+        if isinstance(raw, dict)
+        else {}
+    )
+    when = latest.get("scheduled_at") if "scheduled_at" in latest else latest.get("suggested_time")
+    return texts, when if isinstance(when, str) and when else None
+
+
 def build_turn_context(
     now_utc: datetime,
     posting: PostingContextSummary | None,
@@ -108,6 +134,13 @@ def build_turn_context(
 
     media = _picked_media(session)
     lines.append(f"- Media picked by the user: {', '.join(media) if media else 'none'}.")
+
+    texts, when = _composer_state(session)
+    if texts or when:
+        lines.append("- Post composer, as the user sees it now:")
+        for platform, text in texts.items():
+            lines.append(f"  - {platform} text: {json.dumps(text)}")
+        lines.append(f"  - time: {json.dumps(when) if when else 'not set'}")
 
     if session.scheduled_posts:
         lines.append("- Already scheduled in this conversation:")
