@@ -98,7 +98,9 @@ jobs:
         working-directory: backend
     env:
       DATABASE_URL: postgresql+asyncpg://postweave:postweave@localhost:5432/postweave_test
-      REDIS_URL: redis://localhost:6379/0
+      # A non-zero Redis DB and a *_test database: the integration conftest
+      # skips every test otherwise, so they can't touch a real database.
+      REDIS_URL: redis://localhost:6379/15
       ENVIRONMENT: local
       SECRET_KEY: ci-secret
     steps:
@@ -113,8 +115,7 @@ jobs:
       - name: Apply migrations
         run: poetry run alembic upgrade head
       - name: Run integration tests
-        # Exit code 5 = no tests collected (none written yet); any failure still fails the job.
-        run: poetry run pytest tests/integration -ra || [ $? -eq 5 ]
+        run: poetry run pytest tests/integration -ra
 
   # ---------------------------------------------------------------------------
   frontend-lint:

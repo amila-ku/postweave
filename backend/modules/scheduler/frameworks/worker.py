@@ -8,14 +8,19 @@ which:
 3. Wires :class:`PublishPostChannelUseCase` with concrete adapters.
 4. Runs the use case and returns a small JSON-serialisable dict for the
    ARQ result store.
+5. If the use case asks for a retry, raises :class:`arq.Retry` after the
+   session has committed, so ARQ re-runs the same job (same job id) after
+   ``retry_after`` plus jitter (CLAUDE.md §8.6).
 """
 
 from __future__ import annotations
 
+import random
 from typing import Any
 from uuid import UUID
 
 import httpx
+from arq import Retry
 
 from core.db import session_scope
 from core.telemetry import get_logger
@@ -33,12 +38,15 @@ from ..use_cases.publish_post_channel import (
 
 logger = get_logger(__name__)
 
+RETRY_JITTER_MAX_SECONDS = 10
+"""Upper bound of the random delay added to ``retry_after`` (§8.6)."""
+
 
 async def handle_publish_post_channel(ctx: dict[str, Any], post_channel_id: str) -> dict[str, Any]:
     """ARQ-side entry point for publishing a single ``post_channels`` row.
 
     Args:
-        ctx: ARQ job context (unused here but required by the signature).
+        ctx: ARQ job context; ``job_try`` is the 1-based attempt number.
         post_channel_id: Stringified UUID of the row to publish.
 
     Returns:
@@ -60,7 +68,9 @@ async def handle_publish_post_channel(ctx: dict[str, Any], post_channel_id: str)
         lookup = SQLAlchemyChannelPlatformLookup(session)
         factory = ChannelPublisherFactory(session=session, http_client=http)
         use_case = PublishPostChannelUseCase(post_repo, pc_repo, factory, lookup)
-        output = await use_case.execute(PublishPostChannelInput(post_channel_id=pc_id))
+        output = await use_case.execute(
+            PublishPostChannelInput(post_channel_id=pc_id, attempt=int(ctx.get("job_try", 1)))
+        )
 
     logger.info(
         "scheduler.worker.publish_complete",
@@ -68,7 +78,12 @@ async def handle_publish_post_channel(ctx: dict[str, Any], post_channel_id: str)
         status=output.status.value,
         success=output.success,
         retry_after=output.retry_after,
+        will_retry=output.will_retry,
     )
+    if output.will_retry and output.retry_after:
+        # Raised outside session_scope, so the PENDING row is already committed.
+        jitter = random.uniform(0, RETRY_JITTER_MAX_SECONDS)  # noqa: S311 — not security
+        raise Retry(defer=output.retry_after + jitter)
     return {
         "post_channel_id": str(output.post_channel_id),
         "status": output.status.value,

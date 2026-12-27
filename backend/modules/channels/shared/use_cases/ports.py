@@ -126,7 +126,7 @@ class ChannelRepository(ABC):
     ) -> list[Channel]:
         """Return active channels whose ``token_expires_at`` < ``before``.
 
-        Used by :func:`enqueue_due_refreshes` to feed the daily refresh cron.
+        Used by :func:`enqueue_due_refreshes` to feed the 4-hourly refresh pass.
         Pass ``platforms`` to limit (eg. TikTok needs a tighter window).
         """
 

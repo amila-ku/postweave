@@ -18,15 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.config import settings  # noqa: E402
 from core.db import Base  # noqa: E402
+from core.orm_registry import import_all_models  # noqa: E402
 
-# Import every module's ORM models so Base.metadata is populated.
-# Keep this list authoritative — adding a new module means adding the import.
-from modules.auth.frameworks import orm_models as _auth_orm  # noqa: E402, F401
-from modules.channels.shared.frameworks import orm_models as _channels_orm  # noqa: E402, F401
-from modules.compose.frameworks import orm_models as _compose_orm  # noqa: E402, F401
-from modules.media.frameworks import orm_models as _media_orm  # noqa: E402, F401
-from modules.posts.frameworks import orm_models as _posts_orm  # noqa: E402, F401
-from modules.workspaces.frameworks import orm_models as _workspaces_orm  # noqa: E402, F401
+# Populate Base.metadata with every module's models (one list, shared with the
+# ARQ worker: core/orm_registry.py).
+import_all_models()
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url)

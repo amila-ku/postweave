@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..entities.post import Post, PostStatus
@@ -115,6 +115,9 @@ class SQLAlchemyPostRepository(PostRepository):
             )
             .order_by(PostORM.scheduled_at_utc.asc())
             .limit(limit)
+            # Rows another poller has locked are skipped, not read twice: with
+            # the leader lock, this is the second guard against double enqueue.
+            .with_for_update(skip_locked=True)
         )
         rows = (await self._session.execute(stmt)).scalars().all()
         return [self._to_entity(r) for r in rows]
@@ -193,6 +196,27 @@ class SQLAlchemyPostChannelRepository(PostChannelRepository):
         orm = self._to_orm(post_channel)
         await self._session.merge(orm)
         await self._session.flush()
+
+    async def list_stranded(self, *, stale_before: datetime, limit: int = 100) -> list[PostChannel]:
+        """Return PENDING rows of posts stuck in PUBLISHING since before ``stale_before``."""
+        stmt = (
+            select(PostChannelORM)
+            .join(PostORM, PostORM.id == PostChannelORM.post_id)
+            .where(
+                PostORM.deleted_at.is_(None),
+                PostORM.status == PostStatus.PUBLISHING.value,
+                PostORM.updated_at < stale_before,
+                PostChannelORM.status == PostChannelStatus.PENDING.value,
+                or_(
+                    PostChannelORM.next_retry_at.is_(None),
+                    PostChannelORM.next_retry_at < stale_before,
+                ),
+            )
+            .order_by(PostORM.updated_at.asc())
+            .limit(limit)
+        )
+        rows = (await self._session.execute(stmt)).scalars().all()
+        return [self._to_entity(r) for r in rows]
 
     async def save_many(self, post_channels: list[PostChannel]) -> None:
         """Insert/update many fan-out rows in the active session."""

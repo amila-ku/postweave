@@ -30,7 +30,7 @@ deleted_at IS NOT NULL             → soft deleted (user-visible deletion done)
 ```
 
 Grace period: **30 days** (allows account recovery and audit).  
-After grace period: nightly `HardDeleteExpiredDataJob` purges all rows where `deletion_scheduled_at < now() - 30 days`.
+After grace period: nightly `HardDeleteExpiredDataJob` purges all rows where `deletion_scheduled_at <= now()`. Soft delete sets `deletion_scheduled_at = deleted_at + 30 days`, so this is 30 days after deletion. *(Corrected in #71: the earlier wording, `< now() - 30 days`, would have meant 60 days.)* The scheduler leader enqueues the job at 03:00 UTC (`gdpr_purge_job`, ADR-005 implementation notes).
 
 ### `DeleteWorkspaceUseCase` — Phase 1 scope
 

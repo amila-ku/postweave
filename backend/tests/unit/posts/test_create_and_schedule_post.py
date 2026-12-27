@@ -114,6 +114,9 @@ class FakePostChannels(PostChannelRepository):
     async def delete_for_post(self, *a: object) -> None:
         raise NotImplementedError
 
+    async def list_stranded(self, *a: object, **kw: object) -> list[PostChannel]:
+        raise NotImplementedError
+
 
 class FakePostMedia(PostMediaRepository):
     def __init__(self, staged: list[tuple[UUID, UUID, int]], world: World) -> None:
