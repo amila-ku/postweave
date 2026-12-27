@@ -86,6 +86,17 @@ class ComposeSession:
         self.mounted_components[component_id] = {"type": type_, "props": props}
         self.updated_at = datetime.now(UTC)
 
+    def latest_component_id(self, type_: str) -> str | None:
+        """Return the id of the most recently mounted ``type_`` card, if any."""
+        return next(
+            (
+                cid
+                for cid, record in reversed(self.mounted_components.items())
+                if record.get("type") == type_
+            ),
+            None,
+        )
+
     def update_component_props(
         self, component_id: str, props: dict[str, Any]
     ) -> dict[str, Any] | None:
