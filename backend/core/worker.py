@@ -9,9 +9,9 @@ with concrete adapters (DI) and call `execute()`.
 ADR-012: each worker emits a heartbeat to Redis every 60s.
 
 The worker also runs the scheduler (ADR-005): ``on_startup`` starts the
-30-second due-post poller and the daily token-refresh and GDPR jobs, guarded
-by the Redis leader lock so several workers are safe; ``on_shutdown`` stops
-it and releases the lock.
+30-second due-post poller, the publish sweeper, the 4-hourly token refresh and
+the nightly GDPR purge, guarded by the Redis leader lock so several workers
+are safe; ``on_shutdown`` stops it and releases the lock.
 """
 
 from __future__ import annotations

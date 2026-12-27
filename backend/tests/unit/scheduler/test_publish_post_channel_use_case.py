@@ -10,6 +10,7 @@ from modules.posts.entities.post import Post, PostStatus
 from modules.posts.entities.post_channel import PostChannel, PostChannelStatus
 from modules.scheduler.use_cases.ports import ChannelRoute, PublishResult
 from modules.scheduler.use_cases.publish_post_channel import (
+    MAX_PUBLISH_ATTEMPTS,
     PublishPostChannelInput,
     PublishPostChannelUseCase,
 )
@@ -110,24 +111,47 @@ async def test_publish_success_marks_published_and_finalises_post() -> None:
     assert final_post_save.status == PostStatus.PUBLISHED
 
 
-async def test_publish_transient_failure_sets_next_retry_at() -> None:
-    """A retry_after hint produces ``next_retry_at`` in the future."""
+async def test_publish_transient_failure_schedules_a_retry() -> None:
+    """A retry_after hint before the last attempt puts the row back to PENDING."""
     pc = _post_channel()
-    use_case, _, pc_repo, *_ = _wire(
+    use_case, post_repo, pc_repo, *_ = _wire(
         post_channel=pc,
         platform="twitter",
         result=PublishResult(success=False, error="429 rate limited", retry_after=30),
     )
 
-    output = await use_case.execute(PublishPostChannelInput(post_channel_id=pc.id))
+    output = await use_case.execute(PublishPostChannelInput(post_channel_id=pc.id, attempt=1))
 
     assert output.success is False
+    assert output.will_retry is True
     assert output.retry_after == 30
     last_saved = pc_repo.save.await_args.args[0]
-    assert last_saved.status == PostChannelStatus.FAILED
+    assert last_saved.status == PostChannelStatus.PENDING
     assert last_saved.next_retry_at is not None
     assert last_saved.next_retry_at > datetime.now(UTC)
     assert last_saved.last_error == "429 rate limited"
+    # The parent post stays PUBLISHING while a retry is due.
+    post_repo.save.assert_not_awaited()
+
+
+async def test_publish_transient_failure_on_the_last_attempt_is_terminal() -> None:
+    """After MAX_PUBLISH_ATTEMPTS a retryable failure fails the row and the post."""
+    pc = _post_channel()
+    use_case, post_repo, pc_repo, *_ = _wire(
+        post_channel=pc,
+        platform="twitter",
+        result=PublishResult(success=False, error="429 rate limited", retry_after=30),
+    )
+
+    output = await use_case.execute(
+        PublishPostChannelInput(post_channel_id=pc.id, attempt=MAX_PUBLISH_ATTEMPTS)
+    )
+
+    assert output.will_retry is False
+    last_saved = pc_repo.save.await_args.args[0]
+    assert last_saved.status == PostChannelStatus.FAILED
+    assert last_saved.next_retry_at is None
+    assert post_repo.save.await_args.args[0].status == PostStatus.FAILED
 
 
 async def test_publish_permanent_failure_marks_failed_without_retry() -> None:

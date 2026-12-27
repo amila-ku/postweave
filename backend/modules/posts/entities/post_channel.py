@@ -97,6 +97,22 @@ class PostChannel:
             self.next_retry_at = retry_at
         self._touch()
 
+    def schedule_retry(self, error: str, retry_at: datetime) -> None:
+        """Record a transient failure and wait for a retry at ``retry_at``.
+
+        The row goes back to ``PENDING`` rather than ``FAILED``, so the parent
+        post is not finalised while a retry is still due. ``attempt_count``
+        was already counted when the attempt started.
+
+        Args:
+            error: Error message from the failed attempt.
+            retry_at: When the next attempt is permitted (UTC-aware).
+        """
+        self.status = PostChannelStatus.PENDING
+        self.last_error = error[:4000]
+        self.next_retry_at = retry_at
+        self._touch()
+
     def mark_published(self, platform_post_id: str, platform_url: str | None = None) -> None:
         """Transition to ``PUBLISHED`` and record platform identifiers.
 

@@ -11,22 +11,24 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
 from arq.connections import ArqRedis, RedisSettings, create_pool
-from sqlalchemy import delete, select
+from sqlalchemy import delete, update
 
 from core.config import settings
 from core.db import session_scope
 from core.scheduler_lock import LEADER_LOCK_KEY, SchedulerLeaderLock
 from core.worker import WorkerSettings
 from modules.auth.frameworks.orm_models import UserORM
-from modules.channels.shared.frameworks.orm_models import ChannelORM
 from modules.posts.frameworks.orm_models import PostChannelORM, PostORM
-from modules.scheduler.frameworks.scheduler import poll_and_enqueue
+from modules.posts.interface_adapters.repositories import SQLAlchemyPostChannelRepository
+from modules.scheduler.frameworks.scheduler import poll_and_enqueue, recover_stranded
 from modules.workspaces.frameworks.orm_models import WorkspaceORM
+
+from .factories import PostChannelFactory, PostFactory, add_workspace_graph
 
 pytestmark = pytest.mark.integration
 
@@ -41,40 +43,14 @@ class _Rows:
 @pytest_asyncio.fixture
 async def rows() -> AsyncIterator[_Rows]:
     """A user, workspace and channel to hang posts on; removed after the test."""
-    ids = _Rows(user_id=uuid4(), workspace_id=uuid4(), channel_id=uuid4())
     async with session_scope() as session:
-        session.add(
-            UserORM(id=ids.user_id, email=f"{ids.user_id}@example.invalid", password_hash="x")
-        )
-        await session.flush()
-        session.add(
-            WorkspaceORM(
-                id=ids.workspace_id,
-                name="Poller test",
-                slug=f"poller-{ids.workspace_id.hex[:12]}",
-                owner_id=ids.user_id,
-            )
-        )
-        await session.flush()
-        session.add(
-            ChannelORM(
-                id=ids.channel_id,
-                workspace_id=ids.workspace_id,
-                platform="twitter",
-                external_account_id="ext-1",
-                encrypted_access_token="not-a-real-token",
-            )
-        )
+        user, workspace, channel = await add_workspace_graph(session)
+        ids = _Rows(user_id=user.id, workspace_id=workspace.id, channel_id=channel.id)
     try:
         yield ids
     finally:
         async with session_scope() as session:
-            post_ids = select(PostORM.id).where(PostORM.workspace_id == ids.workspace_id)
-            await session.execute(
-                delete(PostChannelORM).where(PostChannelORM.post_id.in_(post_ids))
-            )
-            await session.execute(delete(PostORM).where(PostORM.workspace_id == ids.workspace_id))
-            await session.execute(delete(ChannelORM).where(ChannelORM.id == ids.channel_id))
+            # Cascades to channels, posts and their fan-out rows (#55).
             await session.execute(delete(WorkspaceORM).where(WorkspaceORM.id == ids.workspace_id))
             await session.execute(delete(UserORM).where(UserORM.id == ids.user_id))
 
@@ -95,30 +71,30 @@ async def arq(redis_client: Any) -> AsyncIterator[ArqRedis]:
 
 async def _add_post(rows: _Rows, *, status: str, scheduled_at: datetime) -> tuple[UUID, UUID]:
     """Insert a post with one PENDING fan-out row; return ``(post_id, post_channel_id)``."""
-    post_id, pc_id = uuid4(), uuid4()
+    post = PostFactory.build(
+        workspace_id=rows.workspace_id,
+        created_by=rows.user_id,
+        status=status,
+        scheduled_at_utc=scheduled_at,
+    )
+    fan_out = PostChannelFactory.build(
+        post_id=post.id, channel_id=rows.channel_id, scheduled_at_utc=scheduled_at
+    )
     async with session_scope() as session:
-        session.add(
-            PostORM(
-                id=post_id,
-                workspace_id=rows.workspace_id,
-                created_by=rows.user_id,
-                content={"twitter": {"text": "hello"}},
-                status=status,
-                scheduled_at_utc=scheduled_at,
-                user_timezone="UTC",
-            )
-        )
+        session.add(post)
         await session.flush()
-        session.add(
-            PostChannelORM(
-                id=pc_id,
-                post_id=post_id,
-                channel_id=rows.channel_id,
-                status="PENDING",
-                scheduled_at_utc=scheduled_at,
-            )
+        session.add(fan_out)
+    return post.id, fan_out.id
+
+
+async def _age_post(post_id: UUID, *, minutes: int) -> None:
+    """Backdate a post's ``updated_at``, as if it had been PUBLISHING that long."""
+    async with session_scope() as session:
+        await session.execute(
+            update(PostORM)
+            .where(PostORM.id == post_id)
+            .values(updated_at=datetime.now(UTC) - timedelta(minutes=minutes))
         )
-    return post_id, pc_id
 
 
 async def _status(post_id: UUID) -> str:
@@ -200,3 +176,49 @@ async def test_a_dead_leaders_key_expires_and_another_takes_over(redis_client: A
 
     assert await other.acquire_or_extend() is True
     assert await leader.acquire_or_extend() is False
+
+
+@pytest.mark.asyncio
+async def test_a_publish_job_lost_after_the_commit_is_recovered_by_the_sweeper(
+    rows: _Rows, arq: ArqRedis
+) -> None:
+    """Enqueue failed after PUBLISHING was committed (#71 review): the sweeper re-enqueues."""
+    post_id, pc_id = await _add_post(
+        rows, status="PUBLISHING", scheduled_at=datetime.now(UTC) - timedelta(minutes=10)
+    )
+    _, fresh_pc = await _add_post(
+        rows, status="PUBLISHING", scheduled_at=datetime.now(UTC) - timedelta(minutes=1)
+    )
+    await _age_post(post_id, minutes=10)
+
+    # The sweeper scans the whole database, so assert on this test's rows only.
+    await recover_stranded(arq)
+    queued = await _queued_publish_ids(arq)
+    assert str(pc_id) in queued
+    assert str(fresh_pc) not in queued  # may still be in its first enqueue
+
+    # Its job now exists, so another sweep doesn't queue it twice.
+    await recover_stranded(arq)
+    assert (await _queued_publish_ids(arq)).count(str(pc_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_list_stranded_skips_rows_with_a_retry_still_due(rows: _Rows) -> None:
+    post_id, pc_id = await _add_post(
+        rows, status="PUBLISHING", scheduled_at=datetime.now(UTC) - timedelta(minutes=30)
+    )
+    await _age_post(post_id, minutes=30)
+    async with session_scope() as session:
+        await session.execute(
+            update(PostChannelORM)
+            .where(PostChannelORM.id == pc_id)
+            .values(next_retry_at=datetime.now(UTC) + timedelta(minutes=2))
+        )
+
+    async with session_scope() as session:
+        stale_before = datetime.now(UTC) - timedelta(minutes=5)
+        found = await SQLAlchemyPostChannelRepository(session).list_stranded(
+            stale_before=stale_before
+        )
+
+    assert pc_id not in {row.id for row in found}

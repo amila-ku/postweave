@@ -16,11 +16,11 @@ Clean Architecture FastAPI app with **strict 4-layer dependency rule** (entities
 | Module | Status | Layers |
 |---|---|---|
 | `auth/` | ✅ Full | entities, use_cases (sign_up, login, refresh_tokens, logout, get_me), adapters (SQLA repos, bcrypt hasher, workspace bridge), framework (router + DI) |
-| `workspaces/` | ✅ Full | CRUD + GDPR soft-delete + daily purge worker (`handle_gdpr_purge`) |
+| `workspaces/` | ✅ Full | CRUD + GDPR soft-delete + nightly purge worker (`handle_gdpr_purge`) |
 | `posts/` | ✅ Full | CRUD + schedule/unschedule + calendar + queue + idempotent `mark_publishing` |
 | `media/` | ✅ Full | R2 pre-signed upload (`aioboto3`), HEAD verification, soft delete |
 | `scheduler/` | ✅ Skeleton | APScheduler polling (30s), Redis leader lock (ADR-005), ARQ enqueue, `PublishPostChannelUseCase`, factory dispatch |
-| `channels/shared/` | ✅ Full | OAuth init/complete, list/disconnect/refresh, Fernet token encryption, daily refresh cron |
+| `channels/shared/` | ✅ Full | OAuth init/complete, list/disconnect/refresh, Fernet token encryption, 4-hourly refresh pass |
 | `channels/twitter/` | ✅ Full | OAuth 2.0 + PKCE, publish to `/2/tweets`, v1.1 media upload, threading via `reply.in_reply_to_tweet_id`, rate-limit-aware (`rl:twitter:{channel_id}`), 429 + `Retry-After` parsing |
 | `channels/{instagram,facebook,tiktok}/` | ⛔ Stubs | Both ports implemented but every method raises `NotImplementedError` with structured warning log |
 | `compose/` | ✅ Full | SSE endpoint (Bearer or `?token=`), Anthropic streaming + tool use + **prompt caching** (`cache_control: ephemeral`), 6 tools wired to 6 A2UI cards, Redis session repo (TTL 24h), `schedule_post` creates real scheduled posts (seam 4) |
@@ -75,8 +75,8 @@ Next.js 14 App Router, TypeScript strict (`noUncheckedIndexedAccess: true`), des
 3. **Compose a post** → user types in `/compose` → SSE stream from Anthropic → 5-step tool dance (`render_platform_picker` → `render_post_composer` → `suggest_time_slots` → `preview_post` → `schedule_post`) → `schedule_post` creates and schedules a real post (seam 4).
 4. **Schedule executes** *(blocked: nothing starts the poller yet, #54)* → APScheduler tick → acquires leader lock → finds due posts → enqueues ARQ jobs → worker resolves the channel's `(platform, provider)` route → `TwitterGateway` (direct) or `PostForMeGateway` publishes → marks PUBLISHED with platform URL. (Before ADR-016 the scheduler built `TwitterGateway()` without a DB session, so every scheduled publish failed with "requires a session"; the factory is now session-bound.)
 5. **Calendar / queue views** → invalidated after schedule via TanStack Query.
-6. **Token expiry** → daily ARQ cron enqueues refresh tasks → `RefreshChannelTokenUseCase` rotates tokens or marks `NEEDS_RECONNECT`.
-7. **Soft delete + GDPR purge** → daily `handle_gdpr_purge` ARQ job hard-deletes rows past `deletion_scheduled_at`. *(Broken for workspaces that have scheduled posts: RESTRICT foreign keys block the delete, #55.)*
+6. **Token expiry** → the scheduler leader enqueues refresh tasks every 4 hours → `RefreshChannelTokenUseCase` rotates tokens or marks `NEEDS_RECONNECT`.
+7. **Soft delete + GDPR purge** → nightly `handle_gdpr_purge` ARQ job hard-deletes rows past `deletion_scheduled_at`. The fan-out foreign keys are checked at commit so the workspace cascade completes (#55).
 
 ---
 

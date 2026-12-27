@@ -89,7 +89,13 @@ class PostChannelORM(Base):
     )
     channel_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("channels.id", ondelete="RESTRICT"),
+        ForeignKey(
+            "channels.id",
+            ondelete="NO ACTION",
+            # Checked at commit, so deleting a workspace can cascade (#55).
+            deferrable=True,
+            initially="DEFERRED",
+        ),
         nullable=False,
         index=True,
     )
@@ -152,7 +158,13 @@ class PostMediaORM(Base):
     )
     media_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("media_assets.id", ondelete="RESTRICT"),
+        ForeignKey(
+            "media_assets.id",
+            ondelete="NO ACTION",
+            # Checked at commit, so deleting a workspace can cascade (#55).
+            deferrable=True,
+            initially="DEFERRED",
+        ),
         primary_key=True,
     )
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

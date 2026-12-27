@@ -88,7 +88,7 @@ Worker health checks and heartbeat metrics are added to the per-module observabi
 
 **Negative / trade-offs**
 - Heartbeat loop adds a background coroutine per worker — negligible overhead.
-- `queue.depth` polling adds one Redis LLEN call every 30s per worker — negligible.
+- `queue.depth` polling adds one Redis `ZCARD` call every 30s — negligible. *(Implemented in #71: the scheduler leader records it on each tick, since the queue is shared; ARQ's queue is a sorted set, so `ZCARD`, not `LLEN`.)*
 
 ---
 

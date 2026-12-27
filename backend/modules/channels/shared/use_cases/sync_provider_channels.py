@@ -42,7 +42,7 @@ async def upsert_provider_account(
 
     The encrypted ``access_token`` column holds the provider account id as a
     sentinel (the column is NOT NULL); refresh token and expiry stay ``None``
-    so the daily refresh cron skips provider-managed channels.
+    so the 4-hourly refresh pass skips provider-managed channels.
     """
     external_account_id = account.network_unique_id or account.id
     display_name = account.nickname or account.username

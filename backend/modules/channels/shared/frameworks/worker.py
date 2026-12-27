@@ -2,10 +2,10 @@
 
 * :func:`handle_refresh_channel_token` — wired from ``core/worker.py``;
   runs :class:`RefreshChannelTokenUseCase` for a single channel.
-* :func:`enqueue_due_refreshes` — daily cron callable (ADR-007) that
+* :func:`enqueue_due_refreshes` — run every 4 hours by the scheduler (ADR-007);
   enqueues a refresh job for every channel whose ``token_expires_at`` falls
-  inside the platform refresh window (7 days for IG/FB/Twitter, 4 hours
-  for TikTok).
+  inside the platform refresh window (7 days for IG/FB/Twitter,
+  ``TIKTOK_REFRESH_WINDOW_HOURS`` for TikTok).
 """
 
 from __future__ import annotations
@@ -86,13 +86,13 @@ async def handle_refresh_channel_token(ctx: dict[str, Any], channel_id: str) -> 
 
 
 async def enqueue_due_refreshes(arq: ArqRedis) -> dict[str, int]:
-    """Daily cron: enqueue refresh jobs for channels with expiring tokens.
+    """Every 4 hours: enqueue refresh jobs for channels with expiring tokens.
 
     Two passes — the non-TikTok pass uses the 7-day window; the TikTok pass
-    uses the 4-hour window (ADR-007).
+    uses ``TIKTOK_REFRESH_WINDOW_HOURS`` (ADR-007).
 
     Args:
-        arq: An ARQ Redis client (the ARQ scheduler passes this in).
+        arq: The worker's ARQ client (the scheduler passes ``ctx["redis"]``).
 
     Returns:
         ``{"enqueued_default": N, "enqueued_tiktok": M}`` for observability.

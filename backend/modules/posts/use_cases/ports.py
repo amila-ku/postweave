@@ -112,6 +112,15 @@ class PostChannelRepository(ABC):
     async def delete_for_post(self, post_id: UUID) -> None:
         """Remove all fan-out rows for a post (used on unschedule)."""
 
+    @abstractmethod
+    async def list_stranded(self, *, stale_before: datetime, limit: int = 100) -> list[PostChannel]:
+        """Return PENDING rows of PUBLISHING posts that no job seems to own.
+
+        A row qualifies when its post became PUBLISHING before
+        ``stale_before`` and it has no retry due after ``stale_before``: the
+        scheduler marked the post but never enqueued (or lost) its job.
+        """
+
 
 class PostMediaRepository(ABC):
     """Persistence port for the post ↔ media link (``post_media``)."""

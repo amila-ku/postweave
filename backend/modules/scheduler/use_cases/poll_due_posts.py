@@ -36,6 +36,7 @@ class DuePostChannel:
     post_id: UUID
     post_channel_id: UUID
     channel_id: UUID
+    scheduled_at_utc: datetime | None = None
 
 
 @dataclass
@@ -98,6 +99,7 @@ class PollDuePostsUseCase:
                         post_id=post.id,
                         post_channel_id=ch.id,
                         channel_id=ch.channel_id,
+                        scheduled_at_utc=ch.scheduled_at_utc,
                     )
                 )
 

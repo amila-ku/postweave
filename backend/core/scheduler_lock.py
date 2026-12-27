@@ -17,8 +17,7 @@ from __future__ import annotations
 
 import os
 import socket
-from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable
 from secrets import token_urlsafe
 from typing import Any, cast
 
@@ -88,13 +87,3 @@ class SchedulerLeaderLock:
             Awaitable[Any], self._redis.eval(_RELEASE_LUA, 1, LEADER_LOCK_KEY, self._token)
         )
         return bool(result)
-
-    @asynccontextmanager
-    async def held(self) -> AsyncIterator[bool]:
-        """Context manager — yields True if this instance is the leader."""
-        held_ = await self.acquire()
-        try:
-            yield held_
-        finally:
-            if held_:
-                await self.release()

@@ -18,7 +18,7 @@ The original plan correctly stated tokens should be refreshed proactively before
 | TikTok | Access token | 24 hours; Refresh token: 365 days |
 | Twitter | Access token | Varies (can be long-lived with `offline.access` scope) |
 
-TikTok's 24-hour access token expiry is the most demanding — tokens must be refreshed daily.
+TikTok's 24-hour access token expiry is the most demanding — tokens must be refreshed at least daily (the job runs every 4 hours; see the amendment below).
 
 Discovering a stale token at publish time means a post fails silently unless there is a recovery flow. The user-facing impact is a missed scheduled post.
 
@@ -66,7 +66,7 @@ async def execute(self) -> None:
 
 TikTok's 24-hour access token requires a more aggressive strategy:
 - Refresh window: 6 hours before expiry (not 7 days); originally 4, widened with the 4-hourly run (#54).
-- The daily job is supplemented by a check before every publish operation — if the TikTok token expires within 30 minutes of a scheduled post, refresh immediately before publishing.
+- The 4-hourly job is supplemented by a check before every publish operation — if the TikTok token expires within 30 minutes of a scheduled post, refresh immediately before publishing.
 
 ### Token refresh as part of Phase 1
 
@@ -80,5 +80,5 @@ Token refresh scheduling is **Phase 1 scope**, not Phase 2. Without it, all conn
 - TikTok's aggressive expiry is handled explicitly rather than discovered at publish time.
 
 **Negative / trade-offs**
-- Daily refresh job adds scheduler complexity.
+- The periodic refresh job adds scheduler complexity.
 - Notification infrastructure (email, in-app) must exist before token refresh is fully valuable — build `NotificationPort` stub in Phase 1 and implement in Phase 2.

@@ -5,10 +5,11 @@ It loads the row, dispatches to the right :class:`ChannelPublisherPort`
 via the factory, and persists the outcome on both the ``post_channels`` row
 and the parent ``post`` (when all channels reach a terminal state).
 
-On a rate-limit-style failure (``retry_after`` set on the result), the
-``post_channel`` row gets ``next_retry_at = now + retry_after`` so the
-scheduler poller knows when to retry. The ARQ runtime decides the actual
-retry — this use case just records the hint.
+On a rate-limit-style failure (``retry_after`` set on the result) before the
+last attempt, the row goes back to PENDING with ``next_retry_at = now +
+retry_after`` and the output says ``will_retry``: the ARQ job handler (Layer 4)
+then re-runs the job after that delay. On the last attempt
+(``MAX_PUBLISH_ATTEMPTS``, CLAUDE.md §7.7) the failure is terminal.
 """
 
 from __future__ import annotations
@@ -30,12 +31,21 @@ from .ports import (
 
 logger = get_logger(__name__)
 
+MAX_PUBLISH_ATTEMPTS = 3
+"""Attempts per post-channel before a retryable failure becomes terminal (§7.7)."""
+
 
 @dataclass
 class PublishPostChannelInput:
-    """Input DTO for :class:`PublishPostChannelUseCase`."""
+    """Input DTO for :class:`PublishPostChannelUseCase`.
+
+    ``attempt`` is 1-based (ARQ's ``job_try``); a retryable failure on an
+    attempt below ``max_attempts`` is retried instead of failing the row.
+    """
 
     post_channel_id: UUID
+    attempt: int = 1
+    max_attempts: int = MAX_PUBLISH_ATTEMPTS
 
 
 @dataclass
@@ -47,6 +57,7 @@ class PublishPostChannelOutput:
     success: bool
     retry_after: int | None
     error: str | None
+    will_retry: bool = False
 
 
 class PublishPostChannelUseCase:
@@ -165,14 +176,34 @@ class PublishPostChannelUseCase:
                 error=None,
             )
 
-        # Failure path — retriable if a retry_after hint was provided.
-        retry_at: datetime | None = None
-        if result.retry_after is not None and result.retry_after > 0:
-            retry_at = datetime.now(UTC) + timedelta(seconds=result.retry_after)
-        post_channel.mark_attempt(
-            error=result.error or "publisher reported failure",
-            retry_at=retry_at,
-        )
+        # Failure path — retried if the publisher gave a retry_after hint and
+        # attempts remain; otherwise terminal.
+        error = result.error or "publisher reported failure"
+        retryable = result.retry_after is not None and result.retry_after > 0
+        if retryable and input_dto.attempt < input_dto.max_attempts:
+            assert result.retry_after is not None  # narrowed by ``retryable``
+            post_channel.schedule_retry(
+                error=error,
+                retry_at=datetime.now(UTC) + timedelta(seconds=result.retry_after),
+            )
+            await self._post_channel_repo.save(post_channel)
+            logger.info(
+                "scheduler.publish.retry_scheduled",
+                post_channel_id=str(post_channel.id),
+                platform=platform,
+                attempt=input_dto.attempt,
+                retry_after=result.retry_after,
+            )
+            return PublishPostChannelOutput(
+                post_channel_id=post_channel.id,
+                status=post_channel.status,
+                success=False,
+                retry_after=result.retry_after,
+                error=result.error,
+                will_retry=True,
+            )
+
+        post_channel.mark_attempt(error=error)
         await self._post_channel_repo.save(post_channel)
         await self._maybe_finalize_post(post_channel.post_id)
 
@@ -180,7 +211,7 @@ class PublishPostChannelUseCase:
             post_channel_id=post_channel.id,
             status=post_channel.status,
             success=False,
-            retry_after=result.retry_after,
+            retry_after=None,
             error=result.error,
         )
 

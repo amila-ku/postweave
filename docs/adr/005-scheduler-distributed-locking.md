@@ -67,17 +67,21 @@ The distributed lock prevents duplicate enqueue under normal conditions. Idempot
 
 The lock key in Redis doubles as a health signal: if `scheduler:leader_lock` has not been refreshed in 90 seconds (3 missed ticks), a Grafana alert fires. See ADR-009 (worker health checks).
 
-### Implementation notes (added for #54)
+### Implementation notes (added for #54, extended in #71 review)
 
 The example above releases the lock after every tick, which leaves `scheduler:leader_lock` absent between ticks and would make the health check fire constantly. The implementation uses **sticky leadership** instead:
 
 - **Where it runs.** The ARQ worker starts the scheduler in `on_startup` and stops it in `on_shutdown` (`core/worker.py` → `modules/scheduler/frameworks/scheduler.py`). Every worker process runs one, and the lock makes only one act.
 - **Sticky lock.** Each process keeps one `SchedulerLeaderLock` and calls `acquire_or_extend()` on every run. The leader extends its own key, and the others keep failing to set it. The key therefore exists whenever a live leader exists, which is what the health check needs. A dead leader's key expires after 45 s, and another worker takes over on its next tick. The value is `hostname:pid:random`.
-- **Jobs.** The leader runs three jobs:
-  - every 30 s, poll due posts and enqueue `publish_post_job` (the first tick runs at startup);
+- **Jobs.** The leader runs:
+  - every 30 s, poll due posts and enqueue `publish_post_job` (the first tick runs at startup), and record the `queue.depth` gauge (ADR-012);
+  - every 5 min, the **sweeper**: re-enqueue fan-out rows left `PENDING` under a `PUBLISHING` post for over 5 min (an enqueue that failed, or a process that died between commit and enqueue);
   - every 4 hours (00:00, 04:00, … UTC), enqueue token refreshes (ADR-007);
-  - daily at 03:00 UTC, enqueue `gdpr_purge_job`, with a per-day job id (ADR-009).
+  - daily at 03:00 UTC, enqueue `gdpr_purge_job` (ADR-009), at most once per UTC day (Redis marker `scheduler:gdpr_purge:last_day`).
+- **No double enqueue.** Publish jobs get a deterministic ARQ job id, `publish:{post_channel_id}:{scheduled_at}` (CLAUDE.md §7.7), so the tick and the sweeper never queue the same row twice while its job exists. `list_due` also reads with `FOR UPDATE SKIP LOCKED`, so two pollers can't pick up the same post even if the lock lapses (for example a tick slower than the TTL). One failing enqueue no longer stops the rest; the ids it couldn't queue are logged and the sweeper retries them.
+- **Missed runs.** Cron jobs allow up to an hour of lateness (`misfire_grace_time`); APScheduler's default of 1 s would silently skip a run that started a moment late. All triggers are explicitly UTC (a trigger built in code doesn't inherit the scheduler's timezone). The job store is in memory, so a run due while no leader was up (restart, deploy, failover) is lost. To make up for it, a process that becomes leader **catches up**: it runs the token refresh if the last pass (Redis marker `scheduler:token_refresh:last_run`) is over 4 hours old, and the GDPR purge if today's run is past due.
 - **Shutdown.** APScheduler cancels running jobs on shutdown. A tick cancelled between committing PUBLISHING and enqueueing would strand posts, so job work runs as a shielded task. `stop_scheduler` waits up to 30 s for it, then releases the lock so another worker can lead at once.
+- **Observability.** Every job run has a span (`scheduler.job.<name>`, with the exception recorded on failure) and failures increment `scheduler.job.failed{job}`. Enqueues are counted in `scheduler.publish_jobs.enqueued{source}` and `scheduler.publish_jobs.enqueue_failed{source}`.
 - **Queue.** Jobs are enqueued through the worker's own ARQ client (`ctx["redis"]`), whose default queue is the worker's `postweave:jobs`.
 
 ## Consequences
