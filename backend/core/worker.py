@@ -7,18 +7,28 @@ registered here. The handlers are thin glue — they instantiate use cases
 with concrete adapters (DI) and call `execute()`.
 
 ADR-012: each worker emits a heartbeat to Redis every 60s.
+
+The worker also runs the scheduler (ADR-005): ``on_startup`` starts the
+30-second due-post poller and the daily token-refresh and GDPR jobs, guarded
+by the Redis leader lock so several workers are safe; ``on_shutdown`` stops
+it and releases the lock.
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+import os
+import socket
+from typing import TYPE_CHECKING, Any
 
 from arq.connections import RedisSettings
 
 from core.config import settings
 from core.redis_client import get_redis
 from core.telemetry import get_logger, init_telemetry
+
+if TYPE_CHECKING:
+    from modules.scheduler.frameworks.scheduler import SchedulerHandle
 
 logger = get_logger(__name__)
 
@@ -67,20 +77,43 @@ async def _heartbeat_loop(worker_id: str) -> None:
 
 
 _heartbeat_task: asyncio.Task[Any] | None = None
+_scheduler: SchedulerHandle | None = None
+
+
+def _worker_id() -> str:
+    """Return an id unique across hosts and processes, for the heartbeat key."""
+    return f"{socket.gethostname()}:{os.getpid()}"
 
 
 async def on_startup(ctx: dict[str, Any]) -> None:
-    """ARQ worker startup hook."""
-    global _heartbeat_task
+    """ARQ worker startup hook: telemetry, heartbeat (ADR-012) and scheduler (ADR-005)."""
+    global _heartbeat_task, _scheduler
     init_telemetry()
-    worker_id = str(id(ctx))
+    # Jobs and the scheduler use the ORM; without every model imported,
+    # foreign keys such as posts.workspace_id can't be resolved.
+    from core.orm_registry import import_all_models
+
+    import_all_models()
+    worker_id = _worker_id()
     _heartbeat_task = asyncio.create_task(_heartbeat_loop(worker_id))
+
+    # Imported lazily, like the job handlers above, to keep this module free of
+    # import cycles with the feature modules.
+    from modules.scheduler.frameworks.scheduler import start_scheduler
+
+    # ctx["redis"] queues jobs on this worker's queue by default.
+    _scheduler = start_scheduler(ctx["redis"])
     logger.info("worker.started", worker_id=worker_id)
 
 
 async def on_shutdown(ctx: dict[str, Any]) -> None:
-    """ARQ worker shutdown hook."""
-    global _heartbeat_task
+    """ARQ worker shutdown hook: stop the scheduler, then the heartbeat."""
+    global _heartbeat_task, _scheduler
+    if _scheduler is not None:
+        from modules.scheduler.frameworks.scheduler import stop_scheduler
+
+        await stop_scheduler(_scheduler)
+        _scheduler = None
     if _heartbeat_task is not None:
         _heartbeat_task.cancel()
         _heartbeat_task = None

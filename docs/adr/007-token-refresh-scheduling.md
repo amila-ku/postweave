@@ -28,11 +28,15 @@ Discovering a stale token at publish time means a post fails silently unless the
 
 Add `TokenRefreshJob` to the `scheduler` module. This job runs as a **daily ARQ scheduled task** (not on the APScheduler poll cycle — it is enqueued once per day by the scheduler leader).
 
+> **Amended (#54): runs every 4 hours, not daily.** TikTok access tokens last 24 hours and the TikTok pass only picks up tokens expiring within 4 hours. A daily run would therefore miss most TikTok tokens, which would expire between runs. The scheduler leader runs the refresh pass at fixed UTC hours (00:00, 04:00, …), so restarts don't push it back. Other platforms are unaffected: a refreshed token is no longer within the 7-day window, so later runs skip it.
+>
+> **TikTok window widened from 4 to 6 hours.** With a window equal to the cadence, a token expiring just after one run is only caught by the next run moments before it expires. A 6-hour window gives every token at least 2 hours of slack. Keep `TIKTOK_REFRESH_WINDOW_HOURS` greater than the cadence.
+
 ```python
 # modules/scheduler/use_cases/refresh_expiring_tokens.py
 
 REFRESH_WINDOW_DAYS = 7   # Refresh tokens expiring within 7 days
-TIKTOK_REFRESH_WINDOW_HOURS = 4  # TikTok: refresh tokens expiring within 4 hours
+TIKTOK_REFRESH_WINDOW_HOURS = 6  # TikTok: refresh tokens expiring within 6 hours (was 4, see amendment)
 
 async def execute(self) -> None:
     channels = await self._channel_repo.find_expiring_soon(
@@ -61,7 +65,7 @@ async def execute(self) -> None:
 ### TikTok special handling
 
 TikTok's 24-hour access token requires a more aggressive strategy:
-- Refresh window: 4 hours before expiry (not 7 days).
+- Refresh window: 6 hours before expiry (not 7 days); originally 4, widened with the 4-hourly run (#54).
 - The daily job is supplemented by a check before every publish operation — if the TikTok token expires within 30 minutes of a scheduled post, refresh immediately before publishing.
 
 ### Token refresh as part of Phase 1

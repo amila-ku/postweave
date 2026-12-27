@@ -67,6 +67,19 @@ The distributed lock prevents duplicate enqueue under normal conditions. Idempot
 
 The lock key in Redis doubles as a health signal: if `scheduler:leader_lock` has not been refreshed in 90 seconds (3 missed ticks), a Grafana alert fires. See ADR-009 (worker health checks).
 
+### Implementation notes (added for #54)
+
+The example above releases the lock after every tick, which leaves `scheduler:leader_lock` absent between ticks and would make the health check fire constantly. The implementation uses **sticky leadership** instead:
+
+- **Where it runs.** The ARQ worker starts the scheduler in `on_startup` and stops it in `on_shutdown` (`core/worker.py` → `modules/scheduler/frameworks/scheduler.py`). Every worker process runs one, and the lock makes only one act.
+- **Sticky lock.** Each process keeps one `SchedulerLeaderLock` and calls `acquire_or_extend()` on every run. The leader extends its own key, and the others keep failing to set it. The key therefore exists whenever a live leader exists, which is what the health check needs. A dead leader's key expires after 45 s, and another worker takes over on its next tick. The value is `hostname:pid:random`.
+- **Jobs.** The leader runs three jobs:
+  - every 30 s, poll due posts and enqueue `publish_post_job` (the first tick runs at startup);
+  - every 4 hours (00:00, 04:00, … UTC), enqueue token refreshes (ADR-007);
+  - daily at 03:00 UTC, enqueue `gdpr_purge_job`, with a per-day job id (ADR-009).
+- **Shutdown.** APScheduler cancels running jobs on shutdown. A tick cancelled between committing PUBLISHING and enqueueing would strand posts, so job work runs as a shielded task. `stop_scheduler` waits up to 30 s for it, then releases the lock so another worker can lead at once.
+- **Queue.** Jobs are enqueued through the worker's own ARQ client (`ctx["redis"]`), whose default queue is the worker's `postweave:jobs`.
+
 ## Consequences
 
 **Positive**

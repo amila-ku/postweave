@@ -34,8 +34,14 @@ tracer = get_tracer(__name__)
 REFRESH_WINDOW_DAYS = 7
 """Default refresh window for IG/FB/Twitter (ADR-007)."""
 
-TIKTOK_REFRESH_WINDOW_HOURS = 4
-"""TikTok-specific refresh window — 24h token life forces aggressive refresh."""
+TIKTOK_REFRESH_WINDOW_HOURS = 6
+"""TikTok-specific refresh window — 24h token life forces aggressive refresh.
+
+Wider than the scheduler's 4-hour refresh cadence (ADR-007), so every token is
+picked up by a run at least 2 hours before it expires. With a window equal to
+the cadence, a token expiring just after one run would only be caught by the
+next run moments before expiry.
+"""
 
 
 async def handle_refresh_channel_token(ctx: dict[str, Any], channel_id: str) -> dict[str, Any]:
